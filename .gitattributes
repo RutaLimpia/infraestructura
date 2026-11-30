@@ -1,0 +1,2 @@
+# Los scripts se ejecutan en Linux (EC2): siempre con saltos de línea LF, aunque se editen en Windows
+*.sh text eol=lf

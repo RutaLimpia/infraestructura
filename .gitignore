@@ -1,0 +1,12 @@
+# Secretos y credenciales: nunca van al repositorio
+.env
+.env.*
+*.env
+!.env.example
+secrets/
+*.secret
+*.pem
+*.key
+*.ppk
+.aws/
+credentials

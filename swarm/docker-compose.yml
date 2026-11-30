@@ -1,0 +1,260 @@
+# RutaLimpia - Stack principal de Docker Swarm (solo los 4 microservicios).
+#
+# Local (Docker Desktop):  se despliega junto a docker-compose.mysql.yml
+# AWS:                     solo este archivo; REGISTRY apunta a ECR y DB_HOST a RDS
+#
+# Usar los scripts de swarm/scripts/. Ojo: "docker stack deploy" NO lee archivos .env,
+# las variables se toman del entorno de la terminal.
+#
+# Variables: REGISTRY (rutalimpia), TAG (1.0), DB_HOST (mysql), DB_USER (root),
+#            SQS_QUEUE_URL (vacío = SQS simulado)
+
+services:
+  autenticacion:
+    image: ${REGISTRY:-rutalimpia}/autenticacion:${TAG:-1.0}
+    # build solo lo usa "docker compose build"; Swarm lo ignora
+    build:
+      context: ../../ms-autenticacion
+    environment:
+      DB_URL: jdbc:mysql://${DB_HOST:-mysql}:3306/db_autenticacion?createDatabaseIfNotExist=true
+      DB_USER: ${DB_USER:-root}
+      SHOW_SQL: "false"
+    secrets:
+      - source: rutalimpia_db_password
+        target: db_password
+      # Solo autenticacion firma tokens: es el único que recibe la clave JWT
+      - source: rutalimpia_jwt_secret
+        target: JWT_SECRET
+    networks:
+      - backend
+    ports:
+      # mode ingress = routing mesh: cualquier nodo del clúster atiende este puerto
+      - target: 8081
+        published: 8081
+        protocol: tcp
+        mode: ingress
+    # Solo se cambia start_period (la imagen trae 40 s); comando, intervalo y reintentos se heredan.
+    # Margen para nodos con menos CPU, como una EC2 con varias tareas arrancando a la vez.
+    # Mientras Spring arranca, los fallos no cuentan; apenas responde, la tarea queda healthy
+    healthcheck:
+      start_period: 120s
+    deploy:
+      # 1 réplica: poco tráfico (solo registro y login). El JWT dura 8 h, así que
+      # una caída breve no afecta a quien ya inició sesión.
+      replicas: 1
+      # limits evita que un servicio acapare el nodo; reservations garantiza lo mínimo
+      # y hace que Swarm solo ubique la tarea donde haya capacidad
+      resources:
+        limits:
+          # 1 CPU: el arranque de Spring es intensivo en CPU (medido: ~47 s; con 0.50, ~108 s,
+          # más que el margen del healthcheck). La reserva se mantiene en 0.25
+          cpus: "1.00"
+          memory: 512M
+        reservations:
+          cpus: "0.25"
+          memory: 256M
+      # Si el proceso falla (por ejemplo, MySQL aún no responde), Swarm lo reintenta
+      restart_policy:
+        condition: on-failure
+        delay: 10s
+        max_attempts: 10
+        window: 60s
+      # Actualización sin caída: levanta la tarea nueva antes de detener la antigua,
+      # de a una, y vuelve a la versión anterior si falla
+      update_config:
+        parallelism: 1
+        delay: 10s
+        order: start-first
+        failure_action: rollback
+        monitor: 60s
+      # Reversión: de a una tarea, liberando recursos antes de crear la anterior
+      rollback_config:
+        parallelism: 1
+        order: stop-first
+      # Etiquetas para identificar y filtrar los servicios (docker service ls --filter label=...)
+      labels:
+        com.rutalimpia.proyecto: rutalimpia
+        com.rutalimpia.servicio: autenticacion
+
+  solicitudes:
+    image: ${REGISTRY:-rutalimpia}/solicitudes:${TAG:-1.0}
+    build:
+      context: ../../ms-solicitudes
+    environment:
+      DB_URL: jdbc:mysql://${DB_HOST:-mysql}:3306/db_solicitudes?createDatabaseIfNotExist=true
+      DB_USER: ${DB_USER:-root}
+      SHOW_SQL: "false"
+      # Vacío = modo simulado: el mensaje solo se escribe en el log
+      SQS_QUEUE_URL: ${SQS_QUEUE_URL:-}
+    secrets:
+      - source: rutalimpia_db_password
+        target: db_password
+    networks:
+      - backend
+    ports:
+      - target: 8082
+        published: 8082
+        protocol: tcp
+        mode: ingress
+    # Solo se cambia start_period (la imagen trae 40 s); comando, intervalo y reintentos se heredan.
+    # Margen para nodos con menos CPU, como una EC2 con varias tareas arrancando a la vez.
+    # Mientras Spring arranca, los fallos no cuentan; apenas responde, la tarea queda healthy
+    healthcheck:
+      start_period: 120s
+    deploy:
+      # 2 réplicas: es la entrada de los vecinos. Si una cae, la otra sigue atendiendo
+      replicas: 2
+      # Tope y mínimo garantizado de CPU y memoria por tarea
+      resources:
+        limits:
+          # 1 CPU: el arranque de Spring es intensivo en CPU (medido: ~47 s; con 0.50, ~108 s,
+          # más que el margen del healthcheck). La reserva se mantiene en 0.25
+          cpus: "1.00"
+          memory: 512M
+        reservations:
+          cpus: "0.25"
+          memory: 256M
+      # Reintenta si Spring falla al arrancar (MySQL aún no está listo)
+      restart_policy:
+        condition: on-failure
+        delay: 10s
+        max_attempts: 10
+        window: 60s
+      # Actualización sin caída: primero la nueva, luego se detiene la antigua
+      update_config:
+        parallelism: 1
+        delay: 10s
+        order: start-first
+        failure_action: rollback
+        monitor: 60s
+      rollback_config:
+        parallelism: 1
+        order: stop-first
+      labels:
+        com.rutalimpia.proyecto: rutalimpia
+        com.rutalimpia.servicio: solicitudes
+
+  flota:
+    image: ${REGISTRY:-rutalimpia}/flota:${TAG:-1.0}
+    build:
+      context: ../../ms-flota
+    environment:
+      DB_URL: jdbc:mysql://${DB_HOST:-mysql}:3306/db_flota?createDatabaseIfNotExist=true
+      DB_USER: ${DB_USER:-root}
+      SHOW_SQL: "false"
+    secrets:
+      - source: rutalimpia_db_password
+        target: db_password
+    networks:
+      - backend
+    ports:
+      - target: 8083
+        published: 8083
+        protocol: tcp
+        mode: ingress
+    # Solo se cambia start_period (la imagen trae 40 s); comando, intervalo y reintentos se heredan.
+    # Margen para nodos con menos CPU, como una EC2 con varias tareas arrancando a la vez.
+    # Mientras Spring arranca, los fallos no cuentan; apenas responde, la tarea queda healthy
+    healthcheck:
+      start_period: 120s
+    deploy:
+      # 1 réplica: solo lo usa la asignación asíncrona, que reintenta desde la cola SQS.
+      # Se puede escalar: la reserva de camión es atómica en la base de datos
+      replicas: 1
+      resources:
+        limits:
+          # 1 CPU: el arranque de Spring es intensivo en CPU (medido: ~47 s; con 0.50, ~108 s,
+          # más que el margen del healthcheck). La reserva se mantiene en 0.25
+          cpus: "1.00"
+          memory: 512M
+        reservations:
+          cpus: "0.25"
+          memory: 256M
+      restart_policy:
+        condition: on-failure
+        delay: 10s
+        max_attempts: 10
+        window: 60s
+      update_config:
+        parallelism: 1
+        delay: 10s
+        order: start-first
+        failure_action: rollback
+        monitor: 60s
+      rollback_config:
+        parallelism: 1
+        order: stop-first
+      labels:
+        com.rutalimpia.proyecto: rutalimpia
+        com.rutalimpia.servicio: flota
+
+  rutas:
+    image: ${REGISTRY:-rutalimpia}/rutas:${TAG:-1.0}
+    build:
+      context: ../../ms-rutas
+    environment:
+      DB_URL: jdbc:mysql://${DB_HOST:-mysql}:3306/db_rutas?createDatabaseIfNotExist=true
+      DB_USER: ${DB_USER:-root}
+      SHOW_SQL: "false"
+      # Nombre del servicio: el DNS de la red overlay reparte entre sus réplicas
+      SOLICITUDES_URL: http://solicitudes:8082
+    secrets:
+      - source: rutalimpia_db_password
+        target: db_password
+    networks:
+      - backend
+    ports:
+      - target: 8084
+        published: 8084
+        protocol: tcp
+        mode: ingress
+    # Solo se cambia start_period (la imagen trae 40 s); comando, intervalo y reintentos se heredan.
+    # Margen para nodos con menos CPU, como una EC2 con varias tareas arrancando a la vez.
+    # Mientras Spring arranca, los fallos no cuentan; apenas responde, la tarea queda healthy
+    healthcheck:
+      start_period: 120s
+    deploy:
+      # 2 réplicas: los conductores lo usan en terreno durante toda la jornada
+      replicas: 2
+      resources:
+        limits:
+          # 1 CPU: el arranque de Spring es intensivo en CPU (medido: ~47 s; con 0.50, ~108 s,
+          # más que el margen del healthcheck). La reserva se mantiene en 0.25
+          cpus: "1.00"
+          memory: 512M
+        reservations:
+          cpus: "0.25"
+          memory: 256M
+      restart_policy:
+        condition: on-failure
+        delay: 10s
+        max_attempts: 10
+        window: 60s
+      update_config:
+        parallelism: 1
+        delay: 10s
+        order: start-first
+        failure_action: rollback
+        monitor: 60s
+      rollback_config:
+        parallelism: 1
+        order: stop-first
+      labels:
+        com.rutalimpia.proyecto: rutalimpia
+        com.rutalimpia.servicio: rutas
+
+# Los healthchecks vienen definidos en cada imagen (Dockerfile); aquí solo se amplía start_period.
+
+networks:
+  # Red overlay: une las tareas de todos los nodos y resuelve los servicios por nombre.
+  # attachable permite conectar un contenedor suelto para diagnosticar
+  backend:
+    driver: overlay
+    attachable: true
+
+secrets:
+  # external: se crean antes con scripts/03-crear-secrets.sh; no hay valores en el repositorio
+  rutalimpia_db_password:
+    external: true
+  rutalimpia_jwt_secret:
+    external: true

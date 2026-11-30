@@ -1,0 +1,44 @@
+# RutaLimpia - MySQL para el entorno LOCAL. En AWS se usa RDS y este archivo NO se incluye.
+# Se despliega junto a docker-compose.yml, que declara la red "backend" y los secrets:
+#   bash scripts/05-desplegar.sh --con-mysql
+
+services:
+  mysql:
+    image: mysql:8.4
+    environment:
+      # La imagen lee la contraseña desde el secret; no queda en las variables del servicio
+      MYSQL_ROOT_PASSWORD_FILE: /run/secrets/db_password
+    secrets:
+      - source: rutalimpia_db_password
+        target: db_password
+    volumes:
+      # Volumen con nombre: los datos sobreviven a reinicios y a "docker stack rm"
+      - mysql_datos:/var/lib/mysql
+    networks:
+      - backend
+    # Sin "ports": solo los microservicios la ven, por la red overlay
+    healthcheck:
+      # Por TCP: durante la inicialización MySQL no escucha en red, así que no da falso "healthy".
+      # $$ evita que Compose interpole; el comando se evalúa dentro del contenedor
+      test: ["CMD-SHELL", "MYSQL_PWD=\"$$(cat /run/secrets/db_password)\" mysqladmin ping -h 127.0.0.1 -uroot --silent"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 60s
+    deploy:
+      # 1 sola réplica: dos MySQL sobre el mismo volumen corromperían los datos. No escalar
+      replicas: 1
+      placement:
+        constraints:
+          # El volumen es local a un nodo. Con un único manager, MySQL queda siempre en él.
+          # Con varios managers habría que fijarlo con una etiqueta de nodo
+          - node.role == manager
+      update_config:
+        # Detiene la tarea antigua antes de crear la nueva: nunca dos a la vez sobre el volumen
+        order: stop-first
+      labels:
+        com.rutalimpia.proyecto: rutalimpia
+        com.rutalimpia.servicio: mysql
+
+volumes:
+  mysql_datos:
