@@ -6,6 +6,7 @@
 #   DB_PASSWORD    contraseña de RDS (12 caracteres o más). Si no está, se usa aws/.secretos.env
 #   PROJECT_NAME   por defecto rutalimpia
 #   INSTANCE_TYPE  por defecto el de la plantilla (t3.medium)
+#   MAX_RECEIVE_COUNT  intentos antes de la DLQ; por defecto el de la plantilla (60)
 #   ACTUALIZAR_AMI=1  toma la AMI más reciente. ATENCIÓN: reemplaza las 3 instancias
 set -euo pipefail
 source "$(dirname "$0")/comun.sh"
@@ -110,6 +111,7 @@ PARAMETROS=(
 )
 [ -z "$CLAVE" ] || PARAMETROS+=("DBPassword=$CLAVE")
 [ -z "${INSTANCE_TYPE:-}" ] || PARAMETROS+=("InstanceType=$INSTANCE_TYPE")
+[ -z "${MAX_RECEIVE_COUNT:-}" ] || PARAMETROS+=("MaxReceiveCount=$MAX_RECEIVE_COUNT")
 
 # Para mostrar solo los errores de esta ejecución
 INICIO="$(date -u +%Y-%m-%dT%H:%M:%S)"

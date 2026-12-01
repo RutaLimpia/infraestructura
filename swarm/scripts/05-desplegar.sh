@@ -54,7 +54,7 @@ for s in $(servicios_del_stack); do
     ANTES["$s"]="$(ultima_actualizacion "$s")"
 done
 
-info "Desplegando el stack $STACK (REGISTRY=${REGISTRY:-rutalimpia}, TAG=${TAG:-1.0})..."
+info "Desplegando el stack $STACK (REGISTRY=${REGISTRY:-rutalimpia}, TAG=${TAG:-1.1})..."
 docker stack deploy --with-registry-auth "${ARCHIVOS[@]}" "$STACK"
 
 info "Esperando réplicas listas (máximo ${TIMEOUT} s)..."

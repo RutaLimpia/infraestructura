@@ -1,0 +1,227 @@
+# RutaLimpia - API Gateway (Fase 4)
+#
+# Única entrada pública del sistema:
+#   - registro y login van a la Lambda de autenticación;
+#   - solicitudes y rutas pasan por el authorizer (JWT + rol) y llegan al Swarm
+#     por un VPC Link hacia el ALB interno;
+#   - todo lo que no esté declarado responde 404 (no hay ruta $default).
+#
+# Requiere el stack rutalimpia-infra (importa sus exports) y las Lambdas de ms-autenticacion.
+# Se despliega con aws/desplegar-api.sh. Valores sin tildes.
+
+AWSTemplateFormatVersion: '2010-09-09'
+Description: RutaLimpia - API Gateway HTTP con authorizer, VPC Link y throttling
+
+Parameters:
+  ProjectName:
+    Type: String
+    Default: rutalimpia
+    Description: Prefijo de los nombres y de los exports de la infraestructura
+
+  ApiFunctionArn:
+    Type: String
+    AllowedPattern: '^arn:aws:lambda:[a-z0-9-]+:[0-9]{12}:function:[A-Za-z0-9_-]+$'
+    Description: ARN de la Lambda de registro y login
+
+  AuthorizerFunctionArn:
+    Type: String
+    AllowedPattern: '^arn:aws:lambda:[a-z0-9-]+:[0-9]{12}:function:[A-Za-z0-9_-]+$'
+    Description: ARN del Lambda authorizer
+
+Resources:
+  Api:
+    Type: AWS::ApiGatewayV2::Api
+    Properties:
+      Name: !Sub ${ProjectName}-api
+      Description: API publica de RutaLimpia
+      ProtocolType: HTTP
+
+  # Une API Gateway con la VPC para llegar al ALB interno, que no es publico
+  VpcLink:
+    Type: AWS::ApiGatewayV2::VpcLink
+    Properties:
+      Name: !Sub ${ProjectName}-vpclink
+      SubnetIds:
+        - Fn::ImportValue: !Sub ${ProjectName}-SubnetAId
+        - Fn::ImportValue: !Sub ${ProjectName}-SubnetBId
+      SecurityGroupIds:
+        - Fn::ImportValue: !Sub ${ProjectName}-SgVpcLinkId
+
+  Authorizer:
+    Type: AWS::ApiGatewayV2::Authorizer
+    Properties:
+      ApiId: !Ref Api
+      Name: !Sub ${ProjectName}-authorizer
+      AuthorizerType: REQUEST
+      AuthorizerUri: !Sub arn:${AWS::Partition}:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${AuthorizerFunctionArn}/invocations
+      AuthorizerPayloadFormatVersion: '2.0'
+      # Responde isAuthorized true/false: false produce un 403
+      EnableSimpleResponses: true
+      # Sin esta cabecera responde 401 sin invocar la funcion
+      IdentitySource:
+        - $request.header.Authorization
+      # Cache en 0 s OBLIGATORIO: la decision depende de la ruta (rol por ruta). Con cache,
+      # la respuesta dada para una ruta se aplicaria a otra
+      AuthorizerResultTtlInSeconds: 0
+
+  # Registro y login: la Lambda espera el formato 1.0 (AwsProxyRequest)
+  IntegracionAuthLambda:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref Api
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !Ref ApiFunctionArn
+      PayloadFormatVersion: '1.0'
+
+  # Microservicios en el Swarm, a traves del ALB interno
+  IntegracionBackend:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref Api
+      IntegrationType: HTTP_PROXY
+      IntegrationMethod: ANY
+      ConnectionType: VPC_LINK
+      ConnectionId: !Ref VpcLink
+      IntegrationUri:
+        Fn::ImportValue: !Sub ${ProjectName}-AlbListenerArn
+      PayloadFormatVersion: '1.0'
+      # La identidad sale solo del token validado. "overwrite" reemplaza lo que envie el
+      # cliente: no puede suplantar a otro usuario ni cambiar su rol
+      RequestParameters:
+        'overwrite:header.X-Usuario-Id': '$context.authorizer.usuarioId'
+        'overwrite:header.X-Rol': '$context.authorizer.rol'
+
+  # ---------------------------------------------------------------------------
+  # Rutas publicas (sin token)
+  # ---------------------------------------------------------------------------
+  RutaRegistro:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref Api
+      RouteKey: POST /v1/auth/registro
+      AuthorizationType: NONE
+      Target: !Sub integrations/${IntegracionAuthLambda}
+
+  RutaLogin:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref Api
+      RouteKey: POST /v1/auth/login
+      AuthorizationType: NONE
+      Target: !Sub integrations/${IntegracionAuthLambda}
+
+  # ---------------------------------------------------------------------------
+  # Rutas protegidas (authorizer). Una ruta nueva debe agregarse tambien en
+  # AuthorizerHandler (ms-autenticacion), o quedara denegada.
+  # NO se publican: /v1/flota/*, POST /v1/rutas/hojas, POST /v1/rutas/paradas,
+  # /v1/solicitudes/{id}/estado ni /actuator: son de uso interno
+  # ---------------------------------------------------------------------------
+  RutaCrearSolicitud:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref Api
+      RouteKey: POST /v1/solicitudes
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref Authorizer
+      Target: !Sub integrations/${IntegracionBackend}
+
+  RutaListarSolicitudes:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref Api
+      RouteKey: GET /v1/solicitudes
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref Authorizer
+      Target: !Sub integrations/${IntegracionBackend}
+
+  RutaVerSolicitud:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref Api
+      RouteKey: GET /v1/solicitudes/{id}
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref Authorizer
+      Target: !Sub integrations/${IntegracionBackend}
+
+  RutaHojasConductor:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref Api
+      RouteKey: GET /v1/rutas/conductor/{conductorId}/hojas
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref Authorizer
+      Target: !Sub integrations/${IntegracionBackend}
+
+  RutaParadas:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref Api
+      RouteKey: GET /v1/rutas/hojas/{hojaRutaId}/paradas
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref Authorizer
+      Target: !Sub integrations/${IntegracionBackend}
+
+  RutaResultado:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref Api
+      RouteKey: PUT /v1/rutas/paradas/{id}/resultado
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref Authorizer
+      Target: !Sub integrations/${IntegracionBackend}
+
+  # ---------------------------------------------------------------------------
+  # Etapa, limites y registro de accesos
+  # ---------------------------------------------------------------------------
+  LogAccesos:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /${ProjectName}/api-gateway
+      RetentionInDays: 7
+
+  Stage:
+    Type: AWS::ApiGatewayV2::Stage
+    # El limite propio del login exige que la ruta ya exista
+    DependsOn:
+      - RutaLogin
+    Properties:
+      ApiId: !Ref Api
+      StageName: $default
+      AutoDeploy: true
+      # Limite por ruta (peticiones por segundo y rafaga). Al superarlo: 429
+      DefaultRouteSettings:
+        ThrottlingRateLimit: 50
+        ThrottlingBurstLimit: 100
+      # Login mas estricto: limita la adivinacion de contrasenas
+      RouteSettings:
+        'POST /v1/auth/login':
+          ThrottlingRateLimit: 5
+          ThrottlingBurstLimit: 10
+      AccessLogSettings:
+        DestinationArn: !GetAtt LogAccesos.Arn
+        # Una linea JSON por peticion; no incluye cabeceras ni cuerpos
+        Format: '{"hora":"$context.requestTime","requestId":"$context.requestId","ip":"$context.identity.sourceIp","routeKey":"$context.routeKey","status":"$context.status","latenciaIntegracionMs":"$context.integrationLatency","errorAuthorizer":"$context.authorizer.error"}'
+
+  # ---------------------------------------------------------------------------
+  # Permisos para que API Gateway invoque las funciones, limitados a este API
+  # ---------------------------------------------------------------------------
+  PermisoApi:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref ApiFunctionArn
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${Api}/*/*/v1/auth/*
+
+  PermisoAuthorizer:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref AuthorizerFunctionArn
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${Api}/authorizers/${Authorizer}
+
+Outputs:
+  ApiUrl:
+    Description: URL publica del API
+    Value: !GetAtt Api.ApiEndpoint

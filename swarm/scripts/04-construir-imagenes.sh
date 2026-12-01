@@ -3,7 +3,7 @@
 #
 # Uso: 04-construir-imagenes.sh [--push]
 #   REGISTRY  por defecto "rutalimpia" (solo local). En AWS: <cuenta>.dkr.ecr.<región>.amazonaws.com/rutalimpia
-#   TAG       por defecto "1.0"
+#   TAG       por defecto "1.1"
 # Requiere los repositorios ms-* clonados junto a este repositorio.
 set -euo pipefail
 DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -20,7 +20,7 @@ done
 
 requiere_docker
 export REGISTRY="${REGISTRY:-rutalimpia}"
-export TAG="${TAG:-1.0}"
+export TAG="${TAG:-1.1}"
 
 if $PUSH && [ "$REGISTRY" = "rutalimpia" ]; then
     error "Para usar --push define REGISTRY con tu registro (por ejemplo, el de ECR)."

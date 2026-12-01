@@ -48,6 +48,16 @@ Parameters:
     AllowedPattern: '^[^/"@ ]+$'
     Description: Contrasena del usuario maestro de RDS (admin)
 
+  MaxReceiveCount:
+    # Intentos de un mensaje antes de pasar a la DLQ. Con 60 s de visibilidad, 60 intentos son
+    # cerca de 1 hora: "la solicitud debera permanecer pendiente para ser procesada
+    # posteriormente" (por ejemplo, mientras no hay un camion con capacidad)
+    Type: Number
+    Default: 60
+    MinValue: 1
+    MaxValue: 1000
+    Description: Intentos de entrega antes de enviar un mensaje a la DLQ
+
   AmiId:
     # CloudFormation resuelve el ID de la AMI desde Parameter Store. desplegar-infra.sh
     # pasa un parametro propio con la AMI fijada, para que una AMI nueva no reemplace nodos
@@ -242,10 +252,11 @@ Resources:
       QueueName: !Sub ${ProjectName}-asignacion
       # Mayor que el timeout de la Lambda (29 s): evita procesar dos veces
       VisibilityTimeout: 60
-      # Tras 5 intentos fallidos el mensaje pasa a la DLQ
+      # Tras MaxReceiveCount intentos fallidos el mensaje pasa a la DLQ.
+      # Desde ahi se devuelve a esta cola con aws/dlq-reprocesar.sh
       RedrivePolicy:
         deadLetterTargetArn: !GetAtt AsignacionDlq.Arn
-        maxReceiveCount: 5
+        maxReceiveCount: !Ref MaxReceiveCount
 
   # ---------------------------------------------------------------------------
   # d. ECR: un repositorio por microservicio

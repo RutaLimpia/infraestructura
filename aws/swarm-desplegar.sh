@@ -3,13 +3,13 @@
 # No pide datos: sirve para un pipeline.
 #
 # Uso: swarm-desplegar.sh
-#   TAG      versión de las imágenes en ECR (por defecto 1.0)
+#   TAG      versión de las imágenes en ECR (por defecto 1.1)
 #   TIMEOUT  segundos máximos para que las réplicas estén listas (por defecto 600)
 #   DB_POOL_SIZE  conexiones a RDS por réplica (por defecto 5)
 set -euo pipefail
 source "$(dirname "$0")/comun.sh"
 
-TAG="${TAG:-1.0}"
+TAG="${TAG:-1.1}"
 TIMEOUT="${TIMEOUT:-600}"
 DB_POOL_SIZE="${DB_POOL_SIZE:-5}"
 [[ "$DB_POOL_SIZE" =~ ^[1-9][0-9]?$ ]] || error "DB_POOL_SIZE debe ser un número entre 1 y 99."

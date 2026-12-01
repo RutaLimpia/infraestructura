@@ -41,6 +41,14 @@ Documentación de arquitectura y despliegue del caso RutaLimpia, en AWS y con Do
   - [Añadir un nodo manager en AWS](#añadir-un-nodo-manager-en-aws)
   - [Prueba de disponibilidad](#prueba-de-disponibilidad)
   - [Un manager y dos workers](#un-manager-y-dos-workers)
+- [API Gateway](#api-gateway)
+  - [Rutas](#rutas)
+  - [Authorizer: JWT y rol por ruta](#authorizer-jwt-y-rol-por-ruta)
+  - [Cabeceras que impiden la suplantación](#cabeceras-que-impiden-la-suplantación)
+  - [Throttling](#throttling)
+  - [Access logs](#access-logs)
+  - [Desplegar](#desplegar)
+  - [Ejemplos](#ejemplos)
 
 ## Contenido
 
@@ -54,6 +62,8 @@ Documentación de arquitectura y despliegue del caso RutaLimpia, en AWS y con Do
 | `swarm/scripts/` | Scripts para iniciar el clúster, crear secrets, construir, desplegar, escalar, ver estado y eliminar. |
 | `aws/infra.yml` | Plantilla CloudFormation de la infraestructura base en AWS. |
 | `aws/*-infra.sh`, `aws/salidas.sh` | Scripts para desplegar la infraestructura, leer sus salidas y eliminarla. |
+| `aws/api.yml`, `aws/desplegar-api.sh` | API Gateway: plantilla CloudFormation y su despliegue. |
+| `aws/dlq-reprocesar.sh` | Devuelve los mensajes de la DLQ a la cola de asignación. |
 | `aws/swarm-*.sh`, `aws/guardar-secretos.sh`, `aws/subir-imagenes.sh` | Swarm en AWS: secretos, clúster, imágenes, despliegue y estado, por SSM. |
 
 ## Repositorios del sistema
@@ -74,7 +84,7 @@ Despliegue de los 4 microservicios en un clúster Docker Swarm. El mismo `docker
 
 | Entorno | Archivos | Imágenes | Base de datos |
 |---|---|---|---|
-| Local | `docker-compose.yml` + `docker-compose.mysql.yml` | locales `rutalimpia/<servicio>:1.0` | contenedor MySQL 8.4 |
+| Local | `docker-compose.yml` + `docker-compose.mysql.yml` | locales `rutalimpia/<servicio>:1.1` | contenedor MySQL 8.4 |
 | AWS | `docker-compose.yml` | Amazon ECR | Amazon RDS |
 
 ### Diagrama del stack
@@ -89,14 +99,19 @@ Despliegue de los 4 microservicios en un clúster Docker Swarm. El mismo `docker
             ▼            ▼            ▼            ▼
      autenticacion  solicitudes     flota        rutas
        1 réplica    2 réplicas    2 réplicas   2 réplicas
-            │         ▲  │            │          │ │
-            │         └──┼────────────┼──────────┘ │   rutas → http://solicitudes:8082
- ═══════════╧════════════╧════════════╧════════════╧═══  red overlay "backend"
+            │         ▲  │         ▲  │         │ │  │
+            │         │  │         └──┼─────────┘ │  │
+            │         └──┼────────────┼───────────┘  │
+ ═══════════╧════════════╧════════════╧══════════════╧  red overlay "backend"
                               │
               local ──────────┴────────── AWS
         mysql (1 réplica, manager,     Amazon RDS
         volumen mysql_datos,           (DB_HOST=<endpoint>)
         sin puertos publicados)
+
+ Llamadas entre servicios (por nombre, dentro de la red):
+ rutas → http://flota:8083        devuelve la capacidad del camión al cerrar un retiro
+ rutas → http://solicitudes:8082  informa el resultado del retiro
 
  Secrets                          Montado en                  Quién lo recibe
  rutalimpia_db_password    →  /run/secrets/db_password    los 4 servicios (y mysql local)
@@ -239,10 +254,10 @@ Los secrets no se modifican: si ya existen, el script los conserva. Nunca imprim
 ### 5. Construir y subir imágenes
 
 ```bash
-bash scripts/04-construir-imagenes.sh                        # rutalimpia/<servicio>:1.0
+bash scripts/04-construir-imagenes.sh                        # rutalimpia/<servicio>:1.1
 
 export REGISTRY=<cuenta>.dkr.ecr.us-east-1.amazonaws.com/rutalimpia
-export TAG=1.0
+export TAG=1.1
 bash scripts/04-construir-imagenes.sh --push                 # construye y sube
 ```
 
@@ -263,13 +278,13 @@ El script comprueba los secrets, ejecuta `docker stack deploy --with-registry-au
 | Variable | Por defecto | Descripción |
 |---|---|---|
 | `REGISTRY` | `rutalimpia` | Prefijo de las imágenes |
-| `TAG` | `1.0` | Versión de las imágenes |
+| `TAG` | `1.1` | Versión de las imágenes |
 | `DB_HOST` | `mysql` | Servidor MySQL (en AWS, el endpoint de RDS) |
 | `DB_USER` | `root` | Usuario de la base de datos |
 | `SQS_QUEUE_URL` | vacío | Cola SQS. Vacío = modo simulado (el mensaje solo se escribe en el log) |
 | `DB_POOL_SIZE` | `5` | Conexiones a la base por réplica |
 
-`docker stack deploy` **no lee archivos `.env`**: las variables se exportan en la terminal. Cada despliegue aplica el archivo completo, así que hay que exportarlas todas cada vez; si se omite `TAG`, se vuelve a la `1.0`.
+`docker stack deploy` **no lee archivos `.env`**: las variables se exportan en la terminal. Cada despliegue aplica el archivo completo, así que hay que exportarlas todas cada vez; si se omite `TAG`, se vuelve a la `1.1`.
 
 ### 7. Ver el estado
 
@@ -293,7 +308,7 @@ Equivale a `docker service scale rutalimpia_solicitudes=4`. Es un cambio tempora
 **Publicar una versión nueva** (usa siempre una etiqueta nueva):
 
 ```bash
-export TAG=1.1
+export TAG=1.2
 bash scripts/04-construir-imagenes.sh --push        # sin --push en local
 bash scripts/05-desplegar.sh                        # agrega --con-mysql en local
 ```
@@ -301,7 +316,7 @@ bash scripts/05-desplegar.sh                        # agrega --con-mysql en loca
 **Actualizar un solo servicio:**
 
 ```bash
-docker service update --with-registry-auth --image ${REGISTRY:-rutalimpia}/rutas:1.1 rutalimpia_rutas
+docker service update --with-registry-auth --image ${REGISTRY:-rutalimpia}/rutas:1.2 rutalimpia_rutas
 ```
 
 **Recrear las tareas sin cambiar nada** (por ejemplo, para repartirlas entre nodos):
@@ -389,7 +404,7 @@ Todos los microservicios declaran `placement.preferences: spread: node.labels.zo
 
 #### Red overlay y routing mesh
 
-- La red `backend` conecta las tareas de todos los nodos y resuelve cada servicio por su nombre (`http://solicitudes:8082`), repartiendo entre sus réplicas. Escalar o mover tareas no obliga a cambiar configuración.
+- La red `backend` conecta las tareas de todos los nodos y resuelve cada servicio por su nombre (rutas llama a `http://flota:8083` y a `http://solicitudes:8082`), repartiendo entre sus réplicas. Escalar o mover tareas no obliga a cambiar configuración.
 - El routing mesh publica cada puerto en todos los nodos y envía la petición a una tarea sana, esté donde esté. El balanceador externo puede apuntar a cualquier nodo.
 - `attachable: true` permite conectar un contenedor temporal para diagnosticar.
 - MySQL no publica puertos: solo se accede desde la red overlay.
@@ -400,6 +415,35 @@ Todos los microservicios declaran `placement.preferences: spread: node.labels.zo
 - No aparecen en el repositorio, en la imagen, en las variables de entorno ni en `docker service inspect`.
 - Mínimo privilegio: la clave JWT solo la recibe autenticacion.
 - `external: true` separa su ciclo de vida del despliegue: el mismo archivo sirve en todos los entornos y cada uno tiene sus propios valores.
+
+#### Conexiones a RDS y límite de la Lambda
+
+`db.t3.micro` admite 61 conexiones y las comparten el Swarm y la Lambda de autenticación.
+
+| Consumidor | Límite | Máximo |
+|---|---|---|
+| Swarm | `DB_POOL_SIZE=5` por réplica, 7 réplicas | 35 (50 con solicitudes en 4 y una actualización) |
+| Lambda `api` | `reservedConcurrency: 5` y 1 conexión por entorno | 5 |
+
+**Hallazgo (Fase 4).** Con 2 conexiones por entorno y sin tope de concurrencia, 30 logins simultáneos levantaron 29 entornos: 16 respuestas 200, 13 respuestas 500 (`Too many connections`) y 1 respuesta 429. RDS llegó a 59 de 61 durante varios minutos: un ataque al login podía dejar sin base a todo el sistema.
+
+**Corrección.** Tope de 5 ejecuciones y 1 conexión. La misma prueba dio 5 respuestas 200 y 25 respuestas 503, con un máximo de 5 conexiones de la Lambda (40 en total).
+
+- **Disponibilidad:** una ráfaga contra el login ya no afecta a los microservicios.
+- **Escalabilidad:** el login queda limitado a 5 peticiones simultáneas. Crecer exige más capacidad en RDS o RDS Proxy.
+- **Mantenibilidad:** el límite está versionado en `serverless.yml`.
+
+#### Espera de solicitudes sin camión (`MaxReceiveCount`)
+
+El caso exige que la solicitud «deberá permanecer pendiente para ser procesada posteriormente». Cuando no hay un camión con capacidad, la Lambda falla y SQS vuelve a entregar el mensaje cada 60 s. El parámetro `MaxReceiveCount` de `infra.yml` es **60** (cerca de 1 hora); antes eran 5 intentos, unos 5 minutos. En la prueba, dos solicitudes esperaron 18 minutos (19 intentos) y se asignaron solas al liberarse cupo.
+
+Si el mensaje agota los intentos pasa a la DLQ (se conserva 14 días) y se devuelve a la cola con:
+
+```bash
+bash aws/dlq-reprocesar.sh      # usa start-message-move-task y muestra el estado
+```
+
+Un mensaje devuelto reinicia su cuenta de intentos. Contrapartida: un mensaje inválido también se reintenta 60 veces antes de llegar a la DLQ. Para cambiar el valor: `MAX_RECEIVE_COUNT=<n> bash aws/desplegar-infra.sh` (cambio en sitio).
 
 #### Ubicación de MySQL
 
@@ -430,7 +474,7 @@ La plantilla [`aws/infra.yml`](aws/infra.yml) crea la infraestructura base en **
 |---|---|
 | Security groups | `rutalimpia-sg-alb`, `-sg-swarm`, `-sg-rds`, `-sg-lambda` y `-sg-vpclink` (EC2 no admite nombres que empiecen con `sg-`) |
 | RDS | MySQL 8.4, `db.t3.micro`, 20 GB gp3, privada, una zona, sin respaldos, usuario `admin` |
-| SQS | `rutalimpia-asignacion` (visibilidad 60 s) y `rutalimpia-asignacion-dlq` (tras 5 intentos) |
+| SQS | `rutalimpia-asignacion` (visibilidad 60 s) y `rutalimpia-asignacion-dlq` (tras `MaxReceiveCount` intentos, 60 por defecto) |
 | ECR | `rutalimpia/autenticacion`, `solicitudes`, `flota` y `rutas`; escaneo al subir; conserva 10 imágenes |
 | EC2 | `rl-manager` (zona a), `rl-worker-1` (zona b) y `rl-worker-2` (zona a): `t3.medium`, Amazon Linux 2023, disco de 20 GB, con Docker y git |
 | ALB interno | HTTP 80; `/v1/solicitudes*` → 8082, `/v1/flota*` → 8083, `/v1/rutas*` → 8084; lo demás responde 404 |
@@ -447,7 +491,7 @@ Entrada permitida por cada security group:
 
 - **MySQL 8.4 y no 8.0:** el soporte estándar de 8.0 en RDS terminó el 31-07-2026, y crearla activa el cobro de Extended Support. 8.4 es además la versión del entorno local.
 - **Un manager:** ver la [justificación y sus límites](#un-manager-y-dos-workers).
-- La plantilla **no inicia el Swarm** ni despliega los servicios: lo hacen los scripts de [Docker Swarm en AWS](#docker-swarm-en-aws). Las Lambdas de autenticación y asignación se despliegan desde sus repositorios (`ms-autenticacion` y `ms-asignacion`), que leen los outputs de este stack; el API Gateway viene después. Por eso el ALB no tiene regla para `/v1/auth*`.
+- La plantilla **no inicia el Swarm** ni despliega los servicios: lo hacen los scripts de [Docker Swarm en AWS](#docker-swarm-en-aws). Las Lambdas de autenticación y asignación se despliegan desde sus repositorios (`ms-autenticacion` y `ms-asignacion`), que leen los outputs de este stack, y el [API Gateway](#api-gateway) con `aws/desplegar-api.sh`. El ALB no tiene regla para `/v1/auth*`: esas rutas las atiende la Lambda.
 
 Las salidas del stack (endpoint de RDS, cola, repositorios, DNS del ALB, instancias, grupos y subredes) se exportan con el prefijo `rutalimpia-`, por ejemplo `rutalimpia-RdsEndpoint`.
 
@@ -545,7 +589,7 @@ Estimación con precios bajo demanda de `us-east-1`, de referencia (la API de pr
 | RDS `db.t3.micro` | 0,017 |
 | 3 IPv4 públicas | 0,015 |
 | Discos: 60 GB EC2 y 20 GB RDS | 0,010 |
-| SQS, ECR y SSM (uso de este proyecto) | ~0 |
+| SQS, ECR, SSM, Lambda, API Gateway y VPC Link (uso de este proyecto) | ~0 |
 | **Total** | **≈ 0,19** (≈ 4,6 al día, ≈ 139 al mes) |
 
 Las `t3` funcionan en modo `unlimited`: un uso alto y sostenido de CPU agrega un cargo. El presupuesto del lab es limitado. Para pausar sin borrar:
@@ -564,7 +608,7 @@ Para reanudar: `start-instances` y `start-db-instance`. En pausa siguen cobrando
 bash aws/eliminar-infra.sh        # pide escribir rutalimpia-infra
 ```
 
-Borra **todo**, incluidos los datos de RDS (sin snapshot final) y las imágenes de ECR. Elimina también los parámetros de SSM (AMI, secretos y token) y `aws/salidas.env`; conserva `aws/.secretos.env`. Si hay stacks de fases posteriores que importan sus salidas, hay que borrarlos antes.
+Borra **todo**, incluidos los datos de RDS (sin snapshot final) y las imágenes de ECR. Elimina también los parámetros de SSM (AMI, secretos y token) y `aws/salidas.env`; conserva `aws/.secretos.env`. Antes hay que borrar los stacks que dependen de este: `rutalimpia-api` (importa sus exports) y los de las Lambdas (`ms-asignacion-dev` y `ms-autenticacion-dev`, con `npx serverless@3.38.0 remove --stage dev`), que usan su red.
 
 ## Docker Swarm en AWS
 
@@ -598,12 +642,14 @@ Se pueden repetir: lo que ya está hecho se conserva o se informa (`swarm-inicia
 
 | Variable | Scripts | Por defecto |
 |---|---|---|
-| `TAG` | `subir-imagenes`, `swarm-desplegar` | `1.0` |
+| `TAG` | `subir-imagenes`, `swarm-desplegar` | `1.1` |
 | `TIMEOUT` | `swarm-desplegar`, `swarm-comando` | `600` y `300` segundos |
 | `DB_POOL_SIZE` | `swarm-desplegar` | `5` |
 | `DB_PASSWORD`, `JWT_SECRET` | `guardar-secretos` | de `aws/.secretos.env` |
 
-**Publicar una versión nueva:** `TAG=1.1 bash aws/subir-imagenes.sh && TAG=1.1 bash aws/swarm-desplegar.sh`. Se actualiza de a una réplica, con `start-first` y rollback automático (ver [decisiones técnicas](#decisiones-técnicas)).
+**Publicar una versión nueva:** `TAG=1.2 bash aws/subir-imagenes.sh && TAG=1.2 bash aws/swarm-desplegar.sh`. Se actualiza de a una réplica, con `start-first` y rollback automático (ver [decisiones técnicas](#decisiones-técnicas)).
+
+El `TAG` por defecto (`1.1`) corresponde al código actual, para que un despliegue sin variables no vuelva a una versión anterior. Por lo mismo, `subir-imagenes.sh` sin `TAG` sobrescribe la `1.1`: usa una etiqueta nueva para cada versión. **En la Fase 5 el pipeline etiquetará las imágenes con el SHA del commit** y no dependerá de este valor.
 
 **Pipeline:** los scripts no hacen preguntas. Necesitan credenciales de AWS y, para `guardar-secretos.sh`, `DB_PASSWORD` y `JWT_SECRET` como secretos del pipeline.
 
@@ -642,7 +688,7 @@ bash aws/swarm-comando.sh "curl -s http://127.0.0.1:8082/actuator/health"
 - La salida de SSM se corta en 24.000 caracteres: filtra los logs largos.
 - No incluyas secretos en el comando.
 
-**Conexiones a RDS.** `db.t3.micro` admite 61. Con el pool por defecto de 10, las réplicas las agotaban y no se podía abrir ni una sesión de diagnóstico. Con `DB_POOL_SIZE=5`, las 7 réplicas usan 35; con solicitudes en 4 réplicas y una tarea extra de actualización, 50. A eso se suman hasta 2 por cada instancia activa de la Lambda de autenticación.
+**Conexiones a RDS.** `db.t3.micro` admite 61. Con el pool por defecto de 10, las réplicas las agotaban y no se podía abrir ni una sesión de diagnóstico. Con `DB_POOL_SIZE=5`, las 7 réplicas usan 35; con solicitudes en 4 réplicas y una tarea extra de actualización, 50. A eso se suman como máximo 5 de la Lambda de autenticación (ver [Conexiones a RDS y límite de la Lambda](#conexiones-a-rds-y-límite-de-la-lambda)).
 
 **Si el lab detiene las instancias:** conservan sus IP privadas, por lo que el Swarm debería recuperarse al encenderlas. Comprueba con `swarm-estado.sh` y ejecuta `swarm-rebalancear.sh`.
 
@@ -713,3 +759,127 @@ Los managers deciden con el consenso **Raft** y necesitan mayoría (quórum = �
 - **No es por costo:** promover los dos workers usaría las mismas instancias. Para tolerar la caída del manager basta ese comando.
 - **Producción:** 3 managers en **3 zonas distintas** (con solo 2 zonas, perder la que tiene 2 managers deja sin quórum), o 5 para tolerar 2 fallas; idealmente dedicados (`drain`), con los servicios en los workers.
 - En este despliegue, `rl-manager` y `rl-worker-2` están en `us-east-1a`, y `rl-worker-1` en `us-east-1b`.
+
+## API Gateway
+
+Única entrada pública del sistema: una **HTTP API** (`rutalimpia-api`) definida en [`aws/api.yml`](aws/api.yml).
+
+URL actual del laboratorio: `https://e9o1jha2q0.execute-api.us-east-1.amazonaws.com` (cambia si se vuelve a crear el stack; la vigente está en `API_URL` de `aws/salidas.env`).
+
+### Rutas
+
+```
+                                    Internet
+                                       │ HTTPS
+                       ┌───────────────▼────────────────┐
+                       │  API Gateway rutalimpia-api    │  throttling y access logs
+                       └───┬──────────────┬─────────┬───┘
+              PÚBLICAS     │   PROTEGIDAS │         │  cualquier otra ruta
+                           │              │         └──────────► 404
+   POST /v1/auth/registro  │   Lambda authorizer (JWT + rol)
+   POST /v1/auth/login     │        │ 401 / 403 si no pasa
+                           ▼        ▼
+                    Lambda api    VPC Link ──► ALB interno ──► Swarm
+                   (formato 1.0)
+```
+
+| Ruta | Acceso | Destino |
+|---|---|---|
+| `POST /v1/auth/registro` | público | Lambda `api` |
+| `POST /v1/auth/login` | público | Lambda `api` |
+| `POST /v1/solicitudes` | `VECINO` | solicitudes |
+| `GET /v1/solicitudes` | `VECINO` | solicitudes |
+| `GET /v1/solicitudes/{id}` | `VECINO` | solicitudes |
+| `GET /v1/rutas/conductor/{conductorId}/hojas` | `CONDUCTOR` | rutas |
+| `GET /v1/rutas/hojas/{hojaRutaId}/paradas` | `CONDUCTOR` | rutas |
+| `PUT /v1/rutas/paradas/{id}/resultado` | `CONDUCTOR` | rutas |
+
+**No se publican** (responden 404 desde internet): `/v1/flota/*`, `POST /v1/rutas/hojas`, `POST /v1/rutas/paradas`, `PUT` y `GET /v1/solicitudes/{id}/estado`, y `/actuator`. Son llamadas internas: las hacen la Lambda de asignación y los propios microservicios por la red privada. No hay ruta `$default`, así que nada se publica por omisión.
+
+### Authorizer: JWT y rol por ruta
+
+1. Sin cabecera `Authorization`, API Gateway responde **401** sin invocar la función.
+2. El Lambda authorizer (repositorio `ms-autenticacion`) valida la firma y la vigencia del JWT.
+3. Comprueba el rol según la ruta: `/v1/solicitudes...` solo `VECINO`; `/v1/rutas...` solo `CONDUCTOR`; otra, ninguno.
+4. Si algo falla, **403**. Si pasa, entrega `usuarioId` y `rol` a API Gateway.
+
+El caché del authorizer está en **0 s**: la decisión depende de la ruta, y una respuesta cacheada para una ruta se aplicaría a otra. Cada petición protegida invoca la función. Una ruta protegida nueva se agrega en `aws/api.yml` **y** en `AuthorizerHandler`.
+
+Además, cada microservicio comprueba la propiedad del recurso: un vecino que pide la solicitud de otro recibe 404.
+
+### Cabeceras que impiden la suplantación
+
+Los microservicios identifican al usuario por las cabeceras `X-Usuario-Id` y `X-Rol`. La integración las **sobrescribe** con los datos del token validado:
+
+```yaml
+RequestParameters:
+  'overwrite:header.X-Usuario-Id': '$context.authorizer.usuarioId'
+  'overwrite:header.X-Rol': '$context.authorizer.rol'
+```
+
+Lo que envíe el cliente se descarta: con el token de Ana y `X-Usuario-Id: 2`, la solicitud queda a nombre de Ana. Esto solo vale a través del API Gateway; el ALB y los puertos del Swarm confían en esas cabeceras y por eso no son accesibles desde internet.
+
+### Throttling
+
+| Alcance | Peticiones por segundo | Ráfaga |
+|---|---|---|
+| Todas las rutas (por ruta) | 50 | 100 |
+| `POST /v1/auth/login` | 5 | 10 |
+
+Al superarlo se responde **429**. Es un límite **aproximado**: en la prueba, 30 logins simultáneos dejaron pasar casi todos, y los 429 aparecieron con ráfagas mayores (15 de 150). La protección de la base la da la [concurrencia reservada de la Lambda](#conexiones-a-rds-y-límite-de-la-lambda), que responde **503** a lo que exceda 5 ejecuciones.
+
+### Access logs
+
+CloudWatch, grupo `/rutalimpia/api-gateway` (retención de 7 días), una línea JSON por petición: hora, `requestId`, IP, `routeKey`, status, latencia de la integración y error del authorizer. No incluye cabeceras ni cuerpos, pero la IP es un dato personal.
+
+```bash
+aws logs tail /rutalimpia/api-gateway --since 15m
+```
+
+En la práctica, las peticiones a rutas no declaradas (404) no quedaron registradas.
+
+### Desplegar
+
+Requisitos: el stack `rutalimpia-infra` y las Lambdas de `ms-autenticacion` desplegadas.
+
+```bash
+bash aws/desplegar-api.sh       # crea o actualiza rutalimpia-api y guarda API_URL
+```
+
+El script lee los ARN de las funciones desde los outputs de `ms-autenticacion-dev` y toma la red y el listener del ALB de los exports de `rutalimpia-infra`.
+
+Para eliminarlo: `aws cloudformation delete-stack --stack-name rutalimpia-api`.
+
+### Ejemplos
+
+Desde la raíz del repositorio, con los usuarios de prueba (Pedro se convierte en conductor en la base de datos):
+
+```bash
+source aws/salidas.env
+token() {
+  curl -s -X POST "$API_URL/v1/auth/login" -H 'Content-Type: application/json' \
+    -d "{\"email\":\"$1\",\"password\":\"clave123\"}" | sed -E 's/.*"token":"([^"]+)".*/\1/'
+}
+
+# Registro (201) y login
+curl -i -X POST "$API_URL/v1/auth/registro" -H 'Content-Type: application/json' \
+  -d '{"nombre":"Luis","email":"luis@prueba.cl","password":"clave123"}'
+ANA=$(token ana@prueba.cl); PEDRO=$(token pedro@prueba.cl)
+
+# Vecino: crear (202) y consultar
+curl -i -X POST "$API_URL/v1/solicitudes" -H "Authorization: Bearer $ANA" \
+  -H 'Content-Type: application/json' \
+  -d '{"direccion":"Calle 1","tipoResiduo":"VIDRIO","horarioPreferido":"AM"}'
+curl -s "$API_URL/v1/solicitudes" -H "Authorization: Bearer $ANA"
+
+# Conductor: hojas, paradas y resultado
+curl -s "$API_URL/v1/rutas/conductor/2/hojas" -H "Authorization: Bearer $PEDRO"
+curl -s "$API_URL/v1/rutas/hojas/<hojaId>/paradas" -H "Authorization: Bearer $PEDRO"
+curl -s -X PUT "$API_URL/v1/rutas/paradas/<paradaId>/resultado" -H "Authorization: Bearer $PEDRO" \
+  -H 'Content-Type: application/json' -d '{"estado":"REALIZADA"}'
+
+# Rechazos
+curl -i -X POST "$API_URL/v1/solicitudes"                                     # 401: sin token
+curl -i "$API_URL/v1/rutas/conductor/1/hojas" -H "Authorization: Bearer $ANA" # 403: rol
+curl -i "$API_URL/v1/flota/camiones"                                          # 404: no publicada
+```

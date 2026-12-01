@@ -6,12 +6,12 @@
 # Usar los scripts de swarm/scripts/. Ojo: "docker stack deploy" NO lee archivos .env,
 # las variables se toman del entorno de la terminal.
 #
-# Variables: REGISTRY (rutalimpia), TAG (1.0), DB_HOST (mysql), DB_USER (root),
+# Variables: REGISTRY (rutalimpia), TAG (1.1), DB_HOST (mysql), DB_USER (root),
 #            SQS_QUEUE_URL (vacío = SQS simulado), DB_POOL_SIZE (5 conexiones por réplica)
 
 services:
   autenticacion:
-    image: ${REGISTRY:-rutalimpia}/autenticacion:${TAG:-1.0}
+    image: ${REGISTRY:-rutalimpia}/autenticacion:${TAG:-1.1}
     # build solo lo usa "docker compose build"; Swarm lo ignora
     build:
       context: ../../ms-autenticacion
@@ -86,7 +86,7 @@ services:
         com.rutalimpia.servicio: autenticacion
 
   solicitudes:
-    image: ${REGISTRY:-rutalimpia}/solicitudes:${TAG:-1.0}
+    image: ${REGISTRY:-rutalimpia}/solicitudes:${TAG:-1.1}
     build:
       context: ../../ms-solicitudes
     environment:
@@ -153,7 +153,7 @@ services:
         com.rutalimpia.servicio: solicitudes
 
   flota:
-    image: ${REGISTRY:-rutalimpia}/flota:${TAG:-1.0}
+    image: ${REGISTRY:-rutalimpia}/flota:${TAG:-1.1}
     build:
       context: ../../ms-flota
     environment:
@@ -216,7 +216,7 @@ services:
         com.rutalimpia.servicio: flota
 
   rutas:
-    image: ${REGISTRY:-rutalimpia}/rutas:${TAG:-1.0}
+    image: ${REGISTRY:-rutalimpia}/rutas:${TAG:-1.1}
     build:
       context: ../../ms-rutas
     environment:
@@ -228,6 +228,8 @@ services:
       SPRING_DATASOURCE_HIKARI_MAXIMUMPOOLSIZE: ${DB_POOL_SIZE:-5}
       # Nombre del servicio: el DNS de la red overlay reparte entre sus réplicas
       SOLICITUDES_URL: http://solicitudes:8082
+      # Al cerrar un retiro, rutas devuelve la capacidad del camión
+      FLOTA_URL: http://flota:8083
     secrets:
       - source: rutalimpia_db_password
         target: db_password

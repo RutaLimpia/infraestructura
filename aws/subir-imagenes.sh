@@ -2,12 +2,12 @@
 # Construye las 4 imágenes (linux/amd64) y las sube a ECR con las etiquetas <TAG> y latest.
 #
 # Uso: subir-imagenes.sh
-#   TAG   por defecto 1.0
+#   TAG   por defecto 1.1
 # Requiere Docker en esta máquina y los repositorios ms-* junto a este repositorio.
 set -euo pipefail
 source "$(dirname "$0")/comun.sh"
 
-TAG="${TAG:-1.0}"
+TAG="${TAG:-1.1}"
 [[ "$TAG" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$ ]] || error "TAG inválido: $TAG"
 
 verificar_acceso
