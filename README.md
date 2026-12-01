@@ -6,6 +6,8 @@ Documentación de arquitectura y despliegue del caso RutaLimpia, en AWS y con Do
 
 ## Tabla de contenido
 
+- [Guía de despliegue en AWS](Guia_Despliegue_AWS_RutaLimpia.md): requisitos, paso a paso, CI/CD, operación, pruebas, seguridad y problemas conocidos
+- [Diagrama de arquitectura](Solucion_Caso02_RutaLimpia_v3.drawio) (se abre en [draw.io](https://app.diagrams.net))
 - [Contenido](#contenido)
 - [Repositorios del sistema](#repositorios-del-sistema)
 - [Docker Swarm](#docker-swarm)
@@ -64,8 +66,9 @@ Documentación de arquitectura y despliegue del caso RutaLimpia, en AWS y con Do
 
 | Archivo | Descripción |
 |---|---|
-| `Guia_Despliegue_AWS_RutaLimpia.md` | Guía paso a paso para desplegar en AWS: red, RDS, SQS, ECR, ECS, ALB interno, Lambdas, API Gateway, secretos y pruebas de humo. |
-| `Solucion_Caso02_RutaLimpia_v2.drawio` | Diagrama de arquitectura. Se abre en [draw.io](https://app.diagrams.net). |
+| [`Guia_Despliegue_AWS_RutaLimpia.md`](Guia_Despliegue_AWS_RutaLimpia.md) | Guía de despliegue y operación en AWS: requisitos, arquitectura, despliegue automático (pipelines) y manual (scripts), CI/CD, operación del Swarm, pruebas de humo, seguridad, costos, reconstrucción, problemas conocidos y decisiones. |
+| [`Solucion_Caso02_RutaLimpia_v3.drawio`](Solucion_Caso02_RutaLimpia_v3.drawio) | Diagrama de la arquitectura actual (Swarm en EC2, API Gateway con authorizer, Lambdas, RDS, SQS con DLQ, ECR, SSM y GitHub Actions). Se abre en [draw.io](https://app.diagrams.net). |
+| `Solucion_Caso02_RutaLimpia_v2.drawio` | Diagrama de la versión anterior de la solución. Se conserva como historial; ya no refleja el despliegue. |
 | `Ficha_Guia_1_3_2_RutaLimpia.md` | Fichas de alcance, responsabilidades e interacciones de cada microservicio. |
 | `swarm/docker-compose.yml` | Stack de Docker Swarm con los 4 microservicios. |
 | `swarm/docker-compose.mysql.yml` | MySQL para el entorno local. En AWS no se usa (RDS). |
@@ -357,7 +360,7 @@ El volumen `rutalimpia_mysql_datos` se conserva y guarda la contraseña con la q
 
 ### Uso en AWS
 
-En AWS, los microservicios corren en un Swarm de 3 instancias EC2 (1 manager y 2 workers). Reemplaza a los pasos de ECS de [la guía de AWS](Guia_Despliegue_AWS_RutaLimpia.md).
+En AWS, los microservicios corren en un Swarm de 3 instancias EC2 (1 manager y 2 workers). La [guía de despliegue](Guia_Despliegue_AWS_RutaLimpia.md) recorre el proceso completo.
 
 1. Crea la [infraestructura con CloudFormation](#infraestructura-aws-cloudformation).
 2. Inicia el clúster y despliega con los scripts de [Docker Swarm en AWS](#docker-swarm-en-aws). Los pasos manuales de arriba sirven para entender el proceso o para otro entorno.
@@ -621,7 +624,7 @@ Para reanudar: `start-instances` y `start-db-instance`. En pausa siguen cobrando
 bash aws/eliminar-infra.sh        # pide escribir rutalimpia-infra
 ```
 
-Borra **todo**, incluidos los datos de RDS (sin snapshot final) y las imágenes de ECR. Elimina también los parámetros de SSM (AMI, secretos y token) y `aws/salidas.env`; conserva `aws/.secretos.env`. Antes hay que borrar los stacks que dependen de este: `rutalimpia-api` (importa sus exports) y los de las Lambdas (`ms-asignacion-dev` y `ms-autenticacion-dev`, con `npx serverless@3.38.0 remove --stage dev`), que usan su red.
+Borra **todo**, incluidos los datos de RDS (sin snapshot final) y las imágenes de ECR. Elimina también los parámetros de SSM (AMI, secretos, token y `/rutalimpia/tag/*`) y `aws/salidas.env`; conserva `aws/.secretos.env`. Antes hay que borrar los stacks que dependen de este: `rutalimpia-api` (importa sus exports) y los de las Lambdas (`ms-asignacion-dev` y `ms-autenticacion-dev`, con `npx serverless@3.38.0 remove --stage dev`), que usan su red.
 
 ## Docker Swarm en AWS
 

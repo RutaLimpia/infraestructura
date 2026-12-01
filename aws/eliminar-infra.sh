@@ -40,6 +40,12 @@ for parametro in "$PARAMETRO_AMI" "$PARAM_DB" "$PARAM_JWT" "$PARAM_TOKEN"; do
         ok "Parámetro $parametro eliminado."
     fi
 done
+# Versión desplegada de cada servicio (swarm-actualizar-servicio.sh): sin las imágenes de ECR ya no sirve
+tags="$(aws_texto ssm get-parameters-by-path --path "/${PROJECT_NAME}/tag" --query 'Parameters[].Name')"
+for parametro in $tags; do
+    aws ssm delete-parameter --name "$parametro"
+    ok "Parámetro $parametro eliminado."
+done
 if [ -f "$ARCHIVO_SALIDAS" ]; then
     rm -f -- "$ARCHIVO_SALIDAS"
     ok "aws/salidas.env eliminado."
