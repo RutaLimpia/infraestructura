@@ -24,6 +24,23 @@ Documentación de arquitectura y despliegue del caso RutaLimpia, en AWS y con Do
   - [Uso en AWS](#uso-en-aws)
   - [Decisiones técnicas](#decisiones-técnicas)
   - [Problemas frecuentes](#problemas-frecuentes)
+- [Infraestructura AWS (CloudFormation)](#infraestructura-aws-cloudformation)
+  - [Qué crea la plantilla](#qué-crea-la-plantilla)
+  - [Diagrama de la infraestructura](#diagrama-de-la-infraestructura)
+  - [Desplegar la infraestructura](#desplegar-la-infraestructura)
+  - [Contraseña de RDS](#contraseña-de-rds)
+  - [Acceso a los nodos](#acceso-a-los-nodos)
+  - [Red: VPC por defecto sin NAT, SSM sin SSH](#red-vpc-por-defecto-sin-nat-ssm-sin-ssh)
+  - [Costos y apagado](#costos-y-apagado)
+  - [Eliminar la infraestructura](#eliminar-la-infraestructura)
+- [Docker Swarm en AWS](#docker-swarm-en-aws)
+  - [Orden de los scripts](#orden-de-los-scripts)
+  - [Manejo de secretos](#manejo-de-secretos)
+  - [Operar el clúster](#operar-el-clúster)
+  - [Añadir un nodo worker en AWS](#añadir-un-nodo-worker-en-aws)
+  - [Añadir un nodo manager en AWS](#añadir-un-nodo-manager-en-aws)
+  - [Prueba de disponibilidad](#prueba-de-disponibilidad)
+  - [Un manager y dos workers](#un-manager-y-dos-workers)
 
 ## Contenido
 
@@ -35,6 +52,9 @@ Documentación de arquitectura y despliegue del caso RutaLimpia, en AWS y con Do
 | `swarm/docker-compose.yml` | Stack de Docker Swarm con los 4 microservicios. |
 | `swarm/docker-compose.mysql.yml` | MySQL para el entorno local. En AWS no se usa (RDS). |
 | `swarm/scripts/` | Scripts para iniciar el clúster, crear secrets, construir, desplegar, escalar, ver estado y eliminar. |
+| `aws/infra.yml` | Plantilla CloudFormation de la infraestructura base en AWS. |
+| `aws/*-infra.sh`, `aws/salidas.sh` | Scripts para desplegar la infraestructura, leer sus salidas y eliminarla. |
+| `aws/swarm-*.sh`, `aws/guardar-secretos.sh`, `aws/subir-imagenes.sh` | Swarm en AWS: secretos, clúster, imágenes, despliegue y estado, por SSM. |
 
 ## Repositorios del sistema
 
@@ -68,7 +88,7 @@ Despliegue de los 4 microservicios en un clúster Docker Swarm. El mismo `docker
  └──────────┬────────────┬────────────┬────────────┬──────────┘
             ▼            ▼            ▼            ▼
      autenticacion  solicitudes     flota        rutas
-       1 réplica    2 réplicas    1 réplica    2 réplicas
+       1 réplica    2 réplicas    2 réplicas   2 réplicas
             │         ▲  │            │          │ │
             │         └──┼────────────┼──────────┘ │   rutas → http://solicitudes:8082
  ═══════════╧════════════╧════════════╧════════════╧═══  red overlay "backend"
@@ -247,6 +267,7 @@ El script comprueba los secrets, ejecuta `docker stack deploy --with-registry-au
 | `DB_HOST` | `mysql` | Servidor MySQL (en AWS, el endpoint de RDS) |
 | `DB_USER` | `root` | Usuario de la base de datos |
 | `SQS_QUEUE_URL` | vacío | Cola SQS. Vacío = modo simulado (el mensaje solo se escribe en el log) |
+| `DB_POOL_SIZE` | `5` | Conexiones a la base por réplica |
 
 `docker stack deploy` **no lee archivos `.env`**: las variables se exportan en la terminal. Cada despliegue aplica el archivo completo, así que hay que exportarlas todas cada vez; si se omite `TAG`, se vuelve a la `1.0`.
 
@@ -308,36 +329,12 @@ El volumen `rutalimpia_mysql_datos` se conserva y guarda la contraseña con la q
 
 ### Uso en AWS
 
-Con Swarm, los microservicios corren en instancias EC2 propias. Es una alternativa a los pasos de ECS de [la guía de AWS](Guia_Despliegue_AWS_RutaLimpia.md); la red, RDS y SQS de esa guía siguen sirviendo.
+En AWS, los microservicios corren en un Swarm de 3 instancias EC2 (1 manager y 2 workers). Reemplaza a los pasos de ECS de [la guía de AWS](Guia_Despliegue_AWS_RutaLimpia.md).
 
-1. **Instancias:** EC2 x86_64 (las imágenes son `linux/amd64`) en subredes privadas de zonas distintas; por ejemplo, 3 managers. Las reservas de las 6 tareas suman 1,5 vCPU y 1,5 GB, y una actualización `start-first` necesita espacio para una tarea más. En reposo se midieron unos 220 a 240 MB por tarea.
-2. **Grupos de seguridad:**
-   - entre nodos (origen: el mismo grupo): 2377/tcp, 7946/tcp y udp, 4789/udp;
-   - 8081 a 8084 **solo** desde el ALB interno y las Lambdas: el routing mesh también expone los endpoints internos, que no piden autenticación;
-   - RDS: 3306 desde el grupo de los nodos.
-3. **ECR:** crea los repositorios `rutalimpia/autenticacion`, `rutalimpia/solicitudes`, `rutalimpia/flota` y `rutalimpia/rutas`. Inicia sesión en la máquina que sube las imágenes y en el manager que despliega:
-   ```bash
-   aws ecr get-login-password --region us-east-1 \
-     | docker login --username AWS --password-stdin <cuenta>.dkr.ecr.us-east-1.amazonaws.com
-   ```
-4. **Clúster:** pasos [1](#1-iniciar-el-manager) a [3](#3-añadir-nodos-manager).
-5. **Secrets:** paso [4](#4-crear-los-secrets), con la contraseña de RDS y el **mismo** `JWT_SECRET` que use el Lambda authorizer.
-6. **Imágenes y despliegue**, sin `docker-compose.mysql.yml` (es decir, sin `--con-mysql`):
-   ```bash
-   export REGISTRY=<cuenta>.dkr.ecr.us-east-1.amazonaws.com/rutalimpia
-   export TAG=1.0
-   export DB_HOST=<endpoint-rds>
-   export DB_USER=<usuario-rds>
-   export SQS_QUEUE_URL=<url-de-la-cola>
-   bash scripts/04-construir-imagenes.sh --push     # en la máquina con los repositorios ms-*
-   bash scripts/05-desplegar.sh                     # en un manager
-   ```
-7. **Balanceador:** un target group de tipo *instance* por puerto (8081 a 8084) con todos los nodos y health check `/actuator/health`, y reglas por ruta (`/v1/auth*`, `/v1/solicitudes*`, `/v1/flota*`, `/v1/rutas*`).
+1. Crea la [infraestructura con CloudFormation](#infraestructura-aws-cloudformation).
+2. Inicia el clúster y despliega con los scripts de [Docker Swarm en AWS](#docker-swarm-en-aws). Los pasos manuales de arriba sirven para entender el proceso o para otro entorno.
 
-Consideraciones:
-
-- El token de ECR dura 12 horas. Si un nodo necesita descargar una imagen después, vuelve a iniciar sesión y despliega de nuevo, o instala `amazon-ecr-credential-helper` en los nodos.
-- Para enviar a SQS, el rol de las instancias necesita `sqs:SendMessage`, y el *hop limit* de los metadatos (IMDSv2) debe ser 2 para que los contenedores obtengan las credenciales.
+Capacidad: las reservas de las 7 tareas suman 1,75 vCPU y 1,75 GB, y una actualización `start-first` necesita espacio para una tarea más. En reposo se midieron unos 220 a 240 MB por tarea.
 
 ### Decisiones técnicas
 
@@ -348,11 +345,11 @@ Consideraciones:
 | solicitudes | 2 | Punto de entrada de los vecinos. La caída de una tarea no interrumpe el servicio. |
 | rutas | 2 | Los conductores lo usan en terreno durante toda la jornada. |
 | autenticacion | 1 | Poco tráfico (registro y login). El JWT dura 8 horas: una caída breve solo afecta a quien intente ingresar en ese momento. |
-| flota | 1 | Lo usa la asignación asíncrona, que reintenta desde SQS. |
+| flota | 2 | La Lambda de asignación depende de ella; con 1 réplica, la caída de su nodo la dejaba cerca de 1 minuto sin servicio. |
 | mysql | 1 | Un único proceso puede escribir en el volumen. |
 
-- **Escalabilidad:** los microservicios no guardan sesión en memoria (la identidad viaja en el JWT y los datos están en la base), así que se escalan en horizontal con un comando. La reserva de camiones es atómica en la base, por lo que flota también admite más réplicas.
-- **Disponibilidad:** autenticacion y flota, con una réplica, quedan sin atención mientras Swarm reemplaza una tarea caída (lo que tarde en arrancar, cerca de 1 minuto). Si eso no es aceptable, basta subirlas a 2.
+- **Escalabilidad:** los microservicios no guardan sesión en memoria (la identidad viaja en el JWT y los datos están en la base), así que se escalan en horizontal con un comando. La reserva de camiones es atómica en la base, por lo que flota admite varias réplicas.
+- **Disponibilidad:** autenticacion, con una réplica, queda sin atención mientras Swarm reemplaza una tarea caída (lo que tarde en arrancar, cerca de 1 minuto). En AWS, el registro y el login los atiende una Lambda, así que no depende de esa réplica.
 - **Mantenibilidad:** el número de réplicas queda versionado en el archivo.
 
 #### Actualización y reversión (`update_config`, `rollback_config`)
@@ -379,6 +376,16 @@ En la prueba local, al borrar a la fuerza un contenedor de solicitudes, el servi
 - **1 CPU y no 0,5:** arrancar Spring consume mucha CPU. Con 0,5 CPU se midieron cerca de 108 s, más de lo que tolera el healthcheck de la imagen, y las tareas se reiniciaban en bucle; con 1 CPU, una instancia tarda cerca de 47 s (65 a 75 s al arrancar las 6 a la vez).
 - **`start_period: 120s`:** margen para nodos más lentos. Es el único campo del healthcheck que se cambia; el comando, el intervalo y los reintentos vienen de cada imagen. No retrasa a una tarea sana: pasa a `healthy` en cuanto responde.
 - En nodos pequeños los límites pueden sumar más CPU de la disponible: no impide el despliegue (cuentan las reservas), pero los arranques simultáneos se vuelven más lentos.
+
+#### Reparto entre zonas (`placement`)
+
+Todos los microservicios declaran `placement.preferences: spread: node.labels.zona`. En AWS, `swarm-iniciar.sh` etiqueta cada nodo con su zona de disponibilidad.
+
+- **Disponibilidad:** con las réplicas en zonas distintas, la caída de una zona deja al menos una tarea atendiendo (para los servicios con 2 réplicas).
+- Es una **preferencia**, no una restricción: si solo queda una zona, las tareas se ubican igual.
+- **Limitación:** al actualizar con `start-first`, la tarea nueva se ubica mientras la antigua aún cuenta en su zona, y las réplicas pueden terminar juntas. En el primer despliegue con la preferencia, los tres servicios de 2 réplicas quedaron en una sola zona. Por eso `swarm-desplegar.sh` ejecuta al final `swarm-rebalancear.sh`, que baja a 1 y vuelve a subir los servicios afectados: siguen atendiendo, sin redundancia durante el arranque.
+- Las zonas no tienen la misma capacidad: `us-east-1b` tiene un solo nodo, que recibe una réplica de cada servicio repartido.
+- **Local:** el nodo no tiene la etiqueta y el stack se despliega igual. Para ver la preferencia aplicada: `docker node update --label-add zona=local <nodo>`.
 
 #### Red overlay y routing mesh
 
@@ -410,3 +417,299 @@ En la prueba local, al borrar a la fuerza un contenedor de solicitudes, el servi
 | `Access denied for user` | La contraseña del secret no coincide con la del volumen o de RDS. Ver [Eliminar](#10-eliminar). |
 | Reconstruiste una imagen con el mismo `TAG` y no cambia nada | Usa un `TAG` nuevo, o en local `docker service update --force`. |
 | Tareas en `Pending` | Ningún nodo cumple las reservas o la restricción: revisa `docker service ps --no-trunc`. |
+| `curl http://localhost:808x` se queda sin respuesta en un nodo Linux | El routing mesh no atiende IPv6 (`::1`). Usa `http://127.0.0.1:808x`. |
+| `Too many connections` en RDS | Réplicas × `DB_POOL_SIZE` llega al máximo (61 en `db.t3.micro`). Baja el pool o usa una instancia mayor. |
+
+## Infraestructura AWS (CloudFormation)
+
+La plantilla [`aws/infra.yml`](aws/infra.yml) crea la infraestructura base en **AWS Academy Learner Lab** (`us-east-1`) como un solo stack, `rutalimpia-infra`. No crea roles IAM: las instancias usan `LabInstanceProfile`.
+
+### Qué crea la plantilla
+
+| Recurso | Detalle |
+|---|---|
+| Security groups | `rutalimpia-sg-alb`, `-sg-swarm`, `-sg-rds`, `-sg-lambda` y `-sg-vpclink` (EC2 no admite nombres que empiecen con `sg-`) |
+| RDS | MySQL 8.4, `db.t3.micro`, 20 GB gp3, privada, una zona, sin respaldos, usuario `admin` |
+| SQS | `rutalimpia-asignacion` (visibilidad 60 s) y `rutalimpia-asignacion-dlq` (tras 5 intentos) |
+| ECR | `rutalimpia/autenticacion`, `solicitudes`, `flota` y `rutas`; escaneo al subir; conserva 10 imágenes |
+| EC2 | `rl-manager` (zona a), `rl-worker-1` (zona b) y `rl-worker-2` (zona a): `t3.medium`, Amazon Linux 2023, disco de 20 GB, con Docker y git |
+| ALB interno | HTTP 80; `/v1/solicitudes*` → 8082, `/v1/flota*` → 8083, `/v1/rutas*` → 8084; lo demás responde 404 |
+
+Entrada permitida por cada security group:
+
+| Grupo | Puertos | Origen |
+|---|---|---|
+| sg-alb | 80/tcp | sg-lambda y sg-vpclink |
+| sg-swarm | 8081-8084/tcp | sg-alb |
+| sg-swarm | 2377/tcp, 7946/tcp y udp, 4789/udp | sg-swarm (entre nodos) |
+| sg-rds | 3306/tcp | sg-swarm y sg-lambda |
+| sg-lambda, sg-vpclink | ninguno | — |
+
+- **MySQL 8.4 y no 8.0:** el soporte estándar de 8.0 en RDS terminó el 31-07-2026, y crearla activa el cobro de Extended Support. 8.4 es además la versión del entorno local.
+- **Un manager:** ver la [justificación y sus límites](#un-manager-y-dos-workers).
+- La plantilla **no inicia el Swarm** ni despliega los servicios: lo hacen los scripts de [Docker Swarm en AWS](#docker-swarm-en-aws). Las Lambdas de autenticación y asignación se despliegan desde sus repositorios (`ms-autenticacion` y `ms-asignacion`), que leen los outputs de este stack; el API Gateway viene después. Por eso el ALB no tiene regla para `/v1/auth*`.
+
+Las salidas del stack (endpoint de RDS, cola, repositorios, DNS del ALB, instancias, grupos y subredes) se exportan con el prefijo `rutalimpia-`, por ejemplo `rutalimpia-RdsEndpoint`.
+
+### Diagrama de la infraestructura
+
+```
+                 (fases siguientes)
+            API Gateway ──► VPC Link (sg-vpclink)        Lambdas (sg-lambda)
+                                    │ :80                  │ :80     │ :3306
+                                    ▼                      │         │
+  VPC por defecto        ┌──────────────────────┐          │         │
+                         │ ALB interno (sg-alb) │◄─────────┘         │
+                         └──────────┬───────────┘                    │
+                       :8082 / :8083 / :8084                         │
+            ┌───────────────────────┼───────────────────────┐        │
+            ▼                       ▼                       ▼        │
+   ┌─────────────────┐     ┌─────────────────┐     ┌─────────────────┐
+   │ rl-manager  (a) │◄───►│ rl-worker-1 (b) │◄───►│ rl-worker-2 (a) │  sg-swarm
+   └────────┬────────┘     └────────┬────────┘     └────────┬────────┘
+            └───────────────────────┼───────────────────────┘        │
+                              :3306 ▼                                │
+                         ┌──────────────────────┐                    │
+                         │ RDS MySQL (sg-rds)   │◄───────────────────┘
+                         └──────────────────────┘
+   Servicios regionales: ECR (imágenes) · SQS (asignación + DLQ) · SSM (administración)
+```
+
+### Desplegar la infraestructura
+
+Requisitos: AWS CLI v2, Bash (en Windows, Git Bash) y las credenciales vigentes del lab (**AWS Details → AWS CLI**) en `~/.aws/credentials`. `cfn-lint` es opcional.
+
+```bash
+aws sts get-caller-identity       # comprueba las credenciales
+bash aws/desplegar-infra.sh       # crea o actualiza el stack
+```
+
+La primera vez tarda unos 10 minutos, casi todo por RDS. El script verifica la región, elige las subredes de `us-east-1a` y `us-east-1b` de la VPC por defecto, valida la plantilla, despliega y guarda las salidas en `aws/salidas.env` (fuera de git).
+
+| Variable opcional | Efecto |
+|---|---|
+| `DB_PASSWORD` | Contraseña de RDS en lugar de la del archivo |
+| `INSTANCE_TYPE` | Tipo de instancia de los 3 nodos |
+| `PROJECT_NAME` | Prefijo de los recursos (por defecto `rutalimpia`) |
+| `ACTUALIZAR_AMI=1` | Toma la AMI más reciente. **Reemplaza las 3 instancias** |
+
+```bash
+bash aws/salidas.sh               # vuelve a generar aws/salidas.env
+source aws/salidas.env && echo "$RDS_ENDPOINT"
+```
+
+**AMI fijada.** El primer despliegue guarda la AMI en el parámetro `/rutalimpia/ami-id` de SSM. Sin esto, cada despliegue posterior a la publicación de una AMI nueva reemplazaría los nodos y se perdería el Swarm.
+
+**Desde un pipeline** se usa el mismo script, con las credenciales y `DB_PASSWORD` como secretos del pipeline. Si la variable `CI` está definida y falta la contraseña en un stack nuevo, el script se detiene en lugar de generar una que se perdería con el runner.
+
+### Contraseña de RDS
+
+El script la obtiene en este orden: la variable `DB_PASSWORD`, el archivo `aws/.secretos.env` y, si el stack aún no existe, una aleatoria de 20 letras y números que guarda en ese archivo.
+
+- `aws/.secretos.env` está en `.gitignore`: **no está en el repositorio**. Quien despliegue desde otro equipo la necesita; compártela por un canal seguro.
+- La plantilla la recibe como parámetro `NoEcho` y ningún script la imprime.
+- Si el stack ya existe y no hay variable ni archivo, se conserva la contraseña actual.
+- El Swarm usa la misma contraseña a través de [Parameter Store](#manejo-de-secretos), con `DB_USER=admin`. En el mismo archivo queda `JWT_SECRET`.
+
+### Acceso a los nodos
+
+No hay SSH. Los comandos se envían con SSM:
+
+```bash
+source aws/salidas.env
+id=$(aws ssm send-command --instance-ids "$MANAGER_INSTANCE_ID" \
+  --document-name AWS-RunShellScript --parameters 'commands=["docker version"]' \
+  --query Command.CommandId --output text)
+aws ssm wait command-executed --command-id "$id" --instance-id "$MANAGER_INSTANCE_ID"
+aws ssm get-command-invocation --command-id "$id" --instance-id "$MANAGER_INSTANCE_ID" \
+  --query StandardOutputContent --output text
+```
+
+Los comandos de SSM se ejecutan como `root`. La preparación de cada nodo (UserData) queda registrada en `/var/log/cloud-init-output.log`.
+
+### Red: VPC por defecto sin NAT, SSM sin SSH
+
+- **VPC por defecto:** ya existe en el lab, con subredes en varias zonas y salida a internet.
+- **Sin NAT Gateway:** cobra por hora y por tráfico. Los nodos tienen IP pública para salir a internet (paquetes, ECR, SSM, SQS), y su security group no admite ninguna conexión entrante desde internet. RDS y el ALB no son públicos. En producción irían en subredes privadas con NAT o endpoints de VPC.
+- **SSM en vez de SSH:** el puerto 22 está cerrado. El acceso se controla con IAM, no hay que repartir llaves y cada comando queda registrado en AWS. El key pair `vockey` está asignado, pero no se usa.
+- **ALB interno:** solo admite tráfico desde `sg-lambda` y `sg-vpclink`. Un `curl` al ALB desde un nodo no responde, y es lo esperado.
+
+### Costos y apagado
+
+Estimación con precios bajo demanda de `us-east-1`, de referencia (la API de precios está bloqueada en el lab):
+
+| Recurso | US$ por hora |
+|---|---|
+| 3 × EC2 `t3.medium` | 0,125 |
+| ALB (sin tráfico) | 0,023 |
+| RDS `db.t3.micro` | 0,017 |
+| 3 IPv4 públicas | 0,015 |
+| Discos: 60 GB EC2 y 20 GB RDS | 0,010 |
+| SQS, ECR y SSM (uso de este proyecto) | ~0 |
+| **Total** | **≈ 0,19** (≈ 4,6 al día, ≈ 139 al mes) |
+
+Las `t3` funcionan en modo `unlimited`: un uso alto y sostenido de CPU agrega un cargo. El presupuesto del lab es limitado. Para pausar sin borrar:
+
+```bash
+source aws/salidas.env
+aws ec2 stop-instances --instance-ids "$MANAGER_INSTANCE_ID" "$WORKER1_INSTANCE_ID" "$WORKER2_INSTANCE_ID"
+aws rds stop-db-instance --db-instance-identifier rutalimpia-db
+```
+
+Para reanudar: `start-instances` y `start-db-instance`. En pausa siguen cobrando los discos y el ALB (≈ 0,03 por hora), y RDS se vuelve a encender solo a los 7 días. Las IP privadas se mantienen, así que el Swarm se recupera; las públicas cambian. Para dejar el costo en cero, elimina el stack.
+
+### Eliminar la infraestructura
+
+```bash
+bash aws/eliminar-infra.sh        # pide escribir rutalimpia-infra
+```
+
+Borra **todo**, incluidos los datos de RDS (sin snapshot final) y las imágenes de ECR. Elimina también los parámetros de SSM (AMI, secretos y token) y `aws/salidas.env`; conserva `aws/.secretos.env`. Si hay stacks de fases posteriores que importan sus salidas, hay que borrarlos antes.
+
+## Docker Swarm en AWS
+
+El Swarm corre en las instancias creadas por CloudFormation, con RDS como base y la cola SQS real. Todo se opera desde tu equipo (o un pipeline) con **SSM Run Command**, sin SSH.
+
+Requisitos: el stack `rutalimpia-infra` creado, credenciales vigentes del lab, Docker en el equipo que construye las imágenes y los repositorios `ms-*` junto a este. Los comandos de esta sección se ejecutan desde la raíz del repositorio.
+
+### Orden de los scripts
+
+```bash
+bash aws/guardar-secretos.sh    # 1
+bash aws/swarm-iniciar.sh       # 2
+bash aws/swarm-secretos.sh      # 3
+bash aws/subir-imagenes.sh      # 4
+bash aws/swarm-desplegar.sh     # 5
+bash aws/swarm-estado.sh        # comprobar
+```
+
+| Script | Dónde actúa | Qué hace |
+|---|---|---|
+| `guardar-secretos.sh` | tu equipo → SSM | Guarda la contraseña de RDS y la clave JWT como `SecureString`. Genera `JWT_SECRET` si no existe. |
+| `swarm-iniciar.sh` | los 3 nodos | `swarm init` en el manager, publica el token, une los workers y etiqueta cada nodo con `zona=<AZ>`. |
+| `swarm-secretos.sh` | manager | Crea los secrets del Swarm desde Parameter Store. `--rotar` los recrea (requiere quitar el stack). |
+| `subir-imagenes.sh` | tu equipo → ECR | Construye `linux/amd64` de a una imagen y sube las etiquetas `TAG` y `latest`. |
+| `swarm-desplegar.sh` | manager | Copia el compose, inicia sesión en ECR con el rol de la instancia, despliega y espera las réplicas. |
+| `swarm-estado.sh` | manager y ALB | Nodos, servicios, tareas por nodo y salud de los target groups. |
+| `swarm-rebalancear.sh` | manager | Reparte entre zonas los servicios cuyas réplicas quedaron juntas. `swarm-desplegar.sh` lo ejecuta al final. |
+| `swarm-comando.sh "<cmd>"` | manager | Ejecuta un comando cualquiera. Útil para la demostración y para depurar. |
+
+Se pueden repetir: lo que ya está hecho se conserva o se informa (`swarm-iniciar.sh` vuelve a guardar el token cada vez).
+
+| Variable | Scripts | Por defecto |
+|---|---|---|
+| `TAG` | `subir-imagenes`, `swarm-desplegar` | `1.0` |
+| `TIMEOUT` | `swarm-desplegar`, `swarm-comando` | `600` y `300` segundos |
+| `DB_POOL_SIZE` | `swarm-desplegar` | `5` |
+| `DB_PASSWORD`, `JWT_SECRET` | `guardar-secretos` | de `aws/.secretos.env` |
+
+**Publicar una versión nueva:** `TAG=1.1 bash aws/subir-imagenes.sh && TAG=1.1 bash aws/swarm-desplegar.sh`. Se actualiza de a una réplica, con `start-first` y rollback automático (ver [decisiones técnicas](#decisiones-técnicas)).
+
+**Pipeline:** los scripts no hacen preguntas. Necesitan credenciales de AWS y, para `guardar-secretos.sh`, `DB_PASSWORD` y `JWT_SECRET` como secretos del pipeline.
+
+### Manejo de secretos
+
+```
+ aws/.secretos.env (fuera de git)  o  secretos del pipeline
+          │ guardar-secretos.sh
+          ▼
+ SSM Parameter Store, SecureString (cifrado con la clave aws/ssm)
+   /rutalimpia/db-password          ─┐  swarm-secretos.sh (en el manager, con su rol)
+   /rutalimpia/jwt-secret           ─┴──► docker secret ──► /run/secrets/ del contenedor
+
+   /rutalimpia/swarm-worker-token       lo escribe el manager y lo leen los workers
+```
+
+- Ningún secreto viaja en el texto de `send-command` (queda en el historial de SSM) ni se imprime. Los comandos remotos solo llevan **nombres** de parámetros; cada nodo lee el valor con su rol (`LabInstanceProfile`).
+- La contraseña y la clave JWT pasan por tubería a `docker secret create`, sin archivos intermedios.
+- El token se escribe con `docker swarm join-token -q worker | aws ssm put-parameter`. `docker swarm join` solo lo admite como argumento, así que es visible un instante en la lista de procesos del propio nodo.
+- Límite del lab: todo lo que use `LabRole` puede leer estos parámetros.
+- Las imágenes se descargan con un token temporal de ECR; la sesión se cierra al terminar cada script.
+
+**Rotar la contraseña** (con interrupción): quitar el stack (`bash aws/swarm-comando.sh 'docker stack rm rutalimpia'`), poner la nueva en `aws/.secretos.env`, `bash aws/desplegar-infra.sh` (la cambia en RDS), y luego `guardar-secretos.sh`, `swarm-secretos.sh --rotar` y `swarm-desplegar.sh`. **Rotar el token:** `docker swarm join-token --rotate worker` en el manager (descartando la salida) y `swarm-iniciar.sh`.
+
+### Operar el clúster
+
+```bash
+bash aws/swarm-comando.sh "docker service ls"
+bash aws/swarm-comando.sh "docker service logs --tail 50 rutalimpia_solicitudes"
+TIMEOUT=600 bash aws/swarm-comando.sh "docker service scale rutalimpia_solicitudes=4"
+TIMEOUT=600 bash aws/swarm-comando.sh "docker service update --force rutalimpia_solicitudes"
+bash aws/swarm-comando.sh "curl -s http://127.0.0.1:8082/actuator/health"
+```
+
+- Usa `127.0.0.1`, no `localhost`: en Linux el routing mesh deja sin respuesta las conexiones por IPv6.
+- La salida de SSM se corta en 24.000 caracteres: filtra los logs largos.
+- No incluyas secretos en el comando.
+
+**Conexiones a RDS.** `db.t3.micro` admite 61. Con el pool por defecto de 10, las réplicas las agotaban y no se podía abrir ni una sesión de diagnóstico. Con `DB_POOL_SIZE=5`, las 7 réplicas usan 35; con solicitudes en 4 réplicas y una tarea extra de actualización, 50. A eso se suman hasta 2 por cada instancia activa de la Lambda de autenticación.
+
+**Si el lab detiene las instancias:** conservan sus IP privadas, por lo que el Swarm debería recuperarse al encenderlas. Comprueba con `swarm-estado.sh` y ejecuta `swarm-rebalancear.sh`.
+
+### Añadir un nodo worker en AWS
+
+1. En [`aws/infra.yml`](aws/infra.yml), copia el recurso `Worker2` como `Worker3`: cambia la subred si corresponde, el hostname del `UserData` y la etiqueta `Name` a `rl-worker-3`, y deja `SwarmRole: worker`.
+2. Agrega `- Id: !Ref Worker3` a `Targets` de los 3 target groups.
+3. `bash aws/desplegar-infra.sh` y espera a que la instancia aparezca `Online` en SSM.
+4. `bash aws/swarm-iniciar.sh`: encuentra la instancia por las etiquetas del stack, la une y la etiqueta con su zona.
+5. Las tareas no se mueven solas: `docker service update --force rutalimpia_<servicio>`.
+
+Para retirarlo: `docker node update --availability drain rl-worker-3`, esperar a que se muevan sus tareas, quitar el recurso de la plantilla, desplegar y `docker node rm rl-worker-3`.
+
+### Añadir un nodo manager en AWS
+
+Un manager se obtiene promoviendo un worker (el security group ya permite 2377 entre nodos):
+
+```bash
+bash aws/swarm-comando.sh "docker node promote rl-worker-1 rl-worker-2"
+bash aws/swarm-comando.sh "docker node ls"     # MANAGER STATUS: Leader / Reachable
+```
+
+Para un manager en una instancia nueva, añádela primero como worker (pasos anteriores) y luego promuévela. Pasa de 1 a **3**, nunca a 2: con 2 managers, la caída de cualquiera deja al clúster sin quórum. Para revertir: `docker node demote <nodo>`.
+
+Los scripts envían las órdenes a `rl-manager`. Si ese nodo cae y hay otros managers, indica el ID de uno en `MANAGER_INSTANCE_ID` dentro de `aws/salidas.env`.
+
+### Prueba de disponibilidad
+
+Prueba del 30-11-2026. En el manager, un bucle consultó `GET /v1/solicitudes/1` (lee RDS) por el routing mesh, cerca de una vez por segundo durante 7 minutos. Mientras tanto se detuvo `rl-worker-2`, que tenía una réplica de solicitudes y las únicas de autenticacion y flota.
+
+```bash
+aws ec2 stop-instances  --instance-ids <id-rl-worker-2>
+aws ec2 start-instances --instance-ids <id-rl-worker-2>
+bash aws/swarm-comando.sh "docker service update --force rutalimpia_solicitudes"
+```
+
+| Hora (UTC) | Evento | Desde la orden anterior |
+|---|---|---|
+| 23:23:43 | `stop-instances` | — |
+| 23:23:59 | El nodo pasa a `Down` y Swarm crea las tareas de reemplazo | 16 s |
+| 23:24:40 | autenticacion y flota vuelven a estar `Running` en otros nodos | 57 s desde la detención |
+| 23:24:48 | `start-instances` | — |
+| 23:25:08 | El nodo vuelve a `Ready`, **sin tareas** | 20 s |
+| 23:30:12 a 23:31:25 | `update --force`: una réplica de solicitudes vuelve a `rl-worker-2` | — |
+
+**Resultado:** 419 peticiones, **419 exitosas y 0 fallidas**. En los target groups, `rl-worker-2` quedó `unused` (`Target.InvalidState`) mientras estuvo detenida, y `healthy` al volver.
+
+Conclusiones y límites:
+
+- Con **2 réplicas** en nodos distintos, solicitudes siguió respondiendo.
+- Con **1 réplica**, autenticacion y flota quedaron sin servicio hasta que arrancó el reemplazo (cerca de 1 minuto); `tg-flota` no tuvo destinos sanos en ese intervalo. Por eso flota pasó después a **2 réplicas**.
+- Swarm **no rebalancea solo** cuando un nodo vuelve.
+- `stop-instances` apaga el sistema de forma ordenada. Una caída brusca podría causar errores mientras Swarm la detecta.
+- El bucle no cubrió el rebalanceo ni pasó por el ALB (su security group no admite tráfico desde los nodos).
+
+### Un manager y dos workers
+
+Los managers deciden con el consenso **Raft** y necesitan mayoría (quórum = ⌊N/2⌋ + 1). Ver la [tabla de quórum](#3-añadir-nodos-manager).
+
+| | Lab: 1 manager + 2 workers | Producción: 3 managers |
+|---|---|---|
+| Managers que pueden fallar | 0 | 1 |
+| Si cae `rl-manager` | Las tareas de los workers siguen atendiendo, pero no se puede desplegar, escalar ni reemplazar tareas hasta que vuelva | Otro manager asume y el clúster sigue operando |
+| Si cae un worker | Sus tareas se reprograman en los demás nodos | Igual |
+| Coordinación | Mínima, un solo punto de administración | Más tráfico Raft y tres nodos que mantener |
+
+- **Por qué en el lab:** muestra con claridad los dos roles, es el esquema más simple de operar y explicar, y el entorno es temporal y se puede recrear con scripts. Es una concesión: el plano de control no tiene redundancia.
+- **No es por costo:** promover los dos workers usaría las mismas instancias. Para tolerar la caída del manager basta ese comando.
+- **Producción:** 3 managers en **3 zonas distintas** (con solo 2 zonas, perder la que tiene 2 managers deja sin quórum), o 5 para tolerar 2 fallas; idealmente dedicados (`drain`), con los servicios en los workers.
+- En este despliegue, `rl-manager` y `rl-worker-2` están en `us-east-1a`, y `rl-worker-1` en `us-east-1b`.

@@ -7,7 +7,7 @@
 # las variables se toman del entorno de la terminal.
 #
 # Variables: REGISTRY (rutalimpia), TAG (1.0), DB_HOST (mysql), DB_USER (root),
-#            SQS_QUEUE_URL (vacío = SQS simulado)
+#            SQS_QUEUE_URL (vacío = SQS simulado), DB_POOL_SIZE (5 conexiones por réplica)
 
 services:
   autenticacion:
@@ -19,6 +19,9 @@ services:
       DB_URL: jdbc:mysql://${DB_HOST:-mysql}:3306/db_autenticacion?createDatabaseIfNotExist=true
       DB_USER: ${DB_USER:-root}
       SHOW_SQL: "false"
+      # Conexiones a la base por réplica. RDS db.t3.micro admite unas 60: con el valor por
+      # defecto (10), las 6 réplicas las agotan y no se puede escalar ni actualizar
+      SPRING_DATASOURCE_HIKARI_MAXIMUMPOOLSIZE: ${DB_POOL_SIZE:-5}
     secrets:
       - source: rutalimpia_db_password
         target: db_password
@@ -44,6 +47,12 @@ services:
       replicas: 1
       # limits evita que un servicio acapare el nodo; reservations garantiza lo mínimo
       # y hace que Swarm solo ubique la tarea donde haya capacidad
+      # Reparte las réplicas entre zonas de disponibilidad (etiqueta "zona" de cada nodo), para que
+      # la caída de una zona no deje al servicio sin tareas. Es una preferencia, no una restricción:
+      # si solo hay una zona, o ningún nodo tiene la etiqueta (local), se despliega igual
+      placement:
+        preferences:
+          - spread: node.labels.zona
       resources:
         limits:
           # 1 CPU: el arranque de Spring es intensivo en CPU (medido: ~47 s; con 0.50, ~108 s,
@@ -84,6 +93,9 @@ services:
       DB_URL: jdbc:mysql://${DB_HOST:-mysql}:3306/db_solicitudes?createDatabaseIfNotExist=true
       DB_USER: ${DB_USER:-root}
       SHOW_SQL: "false"
+      # Conexiones a la base por réplica. RDS db.t3.micro admite unas 60: con el valor por
+      # defecto (10), las 6 réplicas las agotan y no se puede escalar ni actualizar
+      SPRING_DATASOURCE_HIKARI_MAXIMUMPOOLSIZE: ${DB_POOL_SIZE:-5}
       # Vacío = modo simulado: el mensaje solo se escribe en el log
       SQS_QUEUE_URL: ${SQS_QUEUE_URL:-}
     secrets:
@@ -105,6 +117,12 @@ services:
       # 2 réplicas: es la entrada de los vecinos. Si una cae, la otra sigue atendiendo
       replicas: 2
       # Tope y mínimo garantizado de CPU y memoria por tarea
+      # Reparte las réplicas entre zonas de disponibilidad (etiqueta "zona" de cada nodo), para que
+      # la caída de una zona no deje al servicio sin tareas. Es una preferencia, no una restricción:
+      # si solo hay una zona, o ningún nodo tiene la etiqueta (local), se despliega igual
+      placement:
+        preferences:
+          - spread: node.labels.zona
       resources:
         limits:
           # 1 CPU: el arranque de Spring es intensivo en CPU (medido: ~47 s; con 0.50, ~108 s,
@@ -142,6 +160,9 @@ services:
       DB_URL: jdbc:mysql://${DB_HOST:-mysql}:3306/db_flota?createDatabaseIfNotExist=true
       DB_USER: ${DB_USER:-root}
       SHOW_SQL: "false"
+      # Conexiones a la base por réplica. RDS db.t3.micro admite unas 60: con el valor por
+      # defecto (10), las 6 réplicas las agotan y no se puede escalar ni actualizar
+      SPRING_DATASOURCE_HIKARI_MAXIMUMPOOLSIZE: ${DB_POOL_SIZE:-5}
     secrets:
       - source: rutalimpia_db_password
         target: db_password
@@ -158,9 +179,15 @@ services:
     healthcheck:
       start_period: 120s
     deploy:
-      # 1 réplica: solo lo usa la asignación asíncrona, que reintenta desde la cola SQS.
-      # Se puede escalar: la reserva de camión es atómica en la base de datos
-      replicas: 1
+      # 2 réplicas: la Lambda de asignación depende de flota. Con 1, la caída de su nodo la
+      # dejaba cerca de 1 minuto sin servicio. La reserva de camión es atómica en la base de datos
+      replicas: 2
+      # Reparte las réplicas entre zonas de disponibilidad (etiqueta "zona" de cada nodo), para que
+      # la caída de una zona no deje al servicio sin tareas. Es una preferencia, no una restricción:
+      # si solo hay una zona, o ningún nodo tiene la etiqueta (local), se despliega igual
+      placement:
+        preferences:
+          - spread: node.labels.zona
       resources:
         limits:
           # 1 CPU: el arranque de Spring es intensivo en CPU (medido: ~47 s; con 0.50, ~108 s,
@@ -196,6 +223,9 @@ services:
       DB_URL: jdbc:mysql://${DB_HOST:-mysql}:3306/db_rutas?createDatabaseIfNotExist=true
       DB_USER: ${DB_USER:-root}
       SHOW_SQL: "false"
+      # Conexiones a la base por réplica. RDS db.t3.micro admite unas 60: con el valor por
+      # defecto (10), las 6 réplicas las agotan y no se puede escalar ni actualizar
+      SPRING_DATASOURCE_HIKARI_MAXIMUMPOOLSIZE: ${DB_POOL_SIZE:-5}
       # Nombre del servicio: el DNS de la red overlay reparte entre sus réplicas
       SOLICITUDES_URL: http://solicitudes:8082
     secrets:
@@ -216,6 +246,12 @@ services:
     deploy:
       # 2 réplicas: los conductores lo usan en terreno durante toda la jornada
       replicas: 2
+      # Reparte las réplicas entre zonas de disponibilidad (etiqueta "zona" de cada nodo), para que
+      # la caída de una zona no deje al servicio sin tareas. Es una preferencia, no una restricción:
+      # si solo hay una zona, o ningún nodo tiene la etiqueta (local), se despliega igual
+      placement:
+        preferences:
+          - spread: node.labels.zona
       resources:
         limits:
           # 1 CPU: el arranque de Spring es intensivo en CPU (medido: ~47 s; con 0.50, ~108 s,

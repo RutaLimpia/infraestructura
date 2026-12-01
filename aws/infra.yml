@@ -1,0 +1,688 @@
+# RutaLimpia - Infraestructura base en AWS (Fase 1)
+#
+# Crea: security groups, RDS MySQL, colas SQS, repositorios ECR, 3 EC2 para Docker Swarm
+# y un ALB interno. Pensada para AWS Academy Learner Lab (us-east-1):
+#   - no crea roles IAM (usa LabInstanceProfile)
+#   - usa la VPC por defecto, sin NAT Gateway
+#   - sin SSH: las instancias se administran con SSM
+#
+# Se despliega con aws/desplegar-infra.sh.
+# Los valores de las propiedades van sin tildes: EC2 solo acepta ASCII en descripciones.
+
+AWSTemplateFormatVersion: '2010-09-09'
+Description: RutaLimpia - infraestructura base (Swarm en EC2, RDS, SQS, ECR y ALB interno)
+
+Parameters:
+  ProjectName:
+    Type: String
+    Default: rutalimpia
+    # Se usa en nombres de recursos (ALB y target groups admiten 32 caracteres)
+    AllowedPattern: '^[a-z][a-z0-9-]*[a-z0-9]$'
+    MaxLength: 16
+    Description: Prefijo de los nombres de recursos y de los exports
+
+  VpcId:
+    Type: AWS::EC2::VPC::Id
+    Description: VPC por defecto
+
+  SubnetA:
+    Type: AWS::EC2::Subnet::Id
+    Description: Subred de la VPC por defecto (primera zona de disponibilidad)
+
+  SubnetB:
+    Type: AWS::EC2::Subnet::Id
+    Description: Subred de la VPC por defecto en otra zona de disponibilidad
+
+  InstanceType:
+    Type: String
+    Default: t3.medium
+    Description: Tipo de las 3 instancias del Swarm
+
+  DBPassword:
+    Type: String
+    # NoEcho: CloudFormation nunca la muestra en la consola ni en la API
+    NoEcho: true
+    MinLength: 12
+    MaxLength: 41
+    # RDS MySQL no admite /, comillas dobles, @ ni espacios
+    AllowedPattern: '^[^/"@ ]+$'
+    Description: Contrasena del usuario maestro de RDS (admin)
+
+  AmiId:
+    # CloudFormation resuelve el ID de la AMI desde Parameter Store. desplegar-infra.sh
+    # pasa un parametro propio con la AMI fijada, para que una AMI nueva no reemplace nodos
+    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
+    Default: /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64
+    Description: AMI de Amazon Linux 2023 (parametro de SSM)
+
+Resources:
+  # ---------------------------------------------------------------------------
+  # a. Security groups. Cadena de acceso: Lambda / VPC Link -> ALB -> Swarm -> RDS
+  #    (EC2 no permite que el nombre de un grupo empiece con "sg-")
+  # ---------------------------------------------------------------------------
+  SgLambda:
+    # Para las Lambdas (fases siguientes). Sin entrada: solo inician conexiones
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupName: !Sub ${ProjectName}-sg-lambda
+      GroupDescription: Lambdas dentro de la VPC (sin entrada)
+      VpcId: !Ref VpcId
+      Tags:
+        - Key: Name
+          Value: !Sub ${ProjectName}-sg-lambda
+
+  SgVpcLink:
+    # Para el VPC Link de API Gateway (fases siguientes). Sin entrada
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupName: !Sub ${ProjectName}-sg-vpclink
+      GroupDescription: VPC Link de API Gateway (sin entrada)
+      VpcId: !Ref VpcId
+      Tags:
+        - Key: Name
+          Value: !Sub ${ProjectName}-sg-vpclink
+
+  SgAlb:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupName: !Sub ${ProjectName}-sg-alb
+      GroupDescription: ALB interno - HTTP desde Lambdas y VPC Link
+      VpcId: !Ref VpcId
+      SecurityGroupIngress:
+        - Description: HTTP desde las Lambdas
+          IpProtocol: tcp
+          FromPort: 80
+          ToPort: 80
+          SourceSecurityGroupId: !GetAtt SgLambda.GroupId
+        - Description: HTTP desde el VPC Link
+          IpProtocol: tcp
+          FromPort: 80
+          ToPort: 80
+          SourceSecurityGroupId: !GetAtt SgVpcLink.GroupId
+      Tags:
+        - Key: Name
+          Value: !Sub ${ProjectName}-sg-alb
+
+  SgSwarm:
+    # Sin puerto 22: la administracion es por SSM
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupName: !Sub ${ProjectName}-sg-swarm
+      GroupDescription: Nodos del Swarm
+      VpcId: !Ref VpcId
+      SecurityGroupIngress:
+        - Description: Microservicios (routing mesh) solo desde el ALB
+          IpProtocol: tcp
+          FromPort: 8081
+          ToPort: 8084
+          SourceSecurityGroupId: !GetAtt SgAlb.GroupId
+      Tags:
+        - Key: Name
+          Value: !Sub ${ProjectName}-sg-swarm
+
+  # Trafico entre los propios nodos. Van como recursos aparte porque un grupo
+  # no puede referirse a si mismo dentro de su definicion (dependencia circular)
+  SwarmGestion:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties:
+      GroupId: !GetAtt SgSwarm.GroupId
+      SourceSecurityGroupId: !GetAtt SgSwarm.GroupId
+      Description: Administracion del cluster (join y Raft)
+      IpProtocol: tcp
+      FromPort: 2377
+      ToPort: 2377
+
+  SwarmNodosTcp:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties:
+      GroupId: !GetAtt SgSwarm.GroupId
+      SourceSecurityGroupId: !GetAtt SgSwarm.GroupId
+      Description: Comunicacion entre nodos (TCP)
+      IpProtocol: tcp
+      FromPort: 7946
+      ToPort: 7946
+
+  SwarmNodosUdp:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties:
+      GroupId: !GetAtt SgSwarm.GroupId
+      SourceSecurityGroupId: !GetAtt SgSwarm.GroupId
+      Description: Comunicacion entre nodos (UDP)
+      IpProtocol: udp
+      FromPort: 7946
+      ToPort: 7946
+
+  SwarmOverlay:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties:
+      GroupId: !GetAtt SgSwarm.GroupId
+      SourceSecurityGroupId: !GetAtt SgSwarm.GroupId
+      Description: Red overlay (VXLAN)
+      IpProtocol: udp
+      FromPort: 4789
+      ToPort: 4789
+
+  SgRds:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupName: !Sub ${ProjectName}-sg-rds
+      GroupDescription: MySQL desde el Swarm y las Lambdas
+      VpcId: !Ref VpcId
+      SecurityGroupIngress:
+        - Description: Microservicios en el Swarm
+          IpProtocol: tcp
+          FromPort: 3306
+          ToPort: 3306
+          SourceSecurityGroupId: !GetAtt SgSwarm.GroupId
+        - Description: Lambdas
+          IpProtocol: tcp
+          FromPort: 3306
+          ToPort: 3306
+          SourceSecurityGroupId: !GetAtt SgLambda.GroupId
+      Tags:
+        - Key: Name
+          Value: !Sub ${ProjectName}-sg-rds
+
+  # ---------------------------------------------------------------------------
+  # b. RDS MySQL. Las bases db_<servicio> las crean los microservicios
+  #    (createDatabaseIfNotExist=true)
+  # ---------------------------------------------------------------------------
+  DbSubnetGroup:
+    Type: AWS::RDS::DBSubnetGroup
+    Properties:
+      DBSubnetGroupName: !Sub ${ProjectName}-db-subredes
+      DBSubnetGroupDescription: Subredes de RDS en dos zonas
+      SubnetIds:
+        - !Ref SubnetA
+        - !Ref SubnetB
+
+  Database:
+    Type: AWS::RDS::DBInstance
+    # Eliminar el stack borra la base y sus datos (entorno de laboratorio).
+    # Si un cambio obligara a reemplazarla, se guarda un snapshot antes
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Snapshot
+    Properties:
+      DBInstanceIdentifier: !Sub ${ProjectName}-db
+      Engine: mysql
+      # 8.4 LTS, la misma version del entorno local. El soporte estandar de 8.0
+      # termino el 2026-07-31 y crearla activaria el cobro de Extended Support
+      EngineVersion: '8.4'
+      EngineLifecycleSupport: open-source-rds-extended-support-disabled
+      DBInstanceClass: db.t3.micro
+      StorageType: gp3
+      AllocatedStorage: '20'
+      DBSubnetGroupName: !Ref DbSubnetGroup
+      VPCSecurityGroups:
+        - !GetAtt SgRds.GroupId
+      PubliclyAccessible: false
+      # Una sola zona y sin respaldos: reduce costo en el laboratorio
+      MultiAZ: false
+      BackupRetentionPeriod: 0
+      DeletionProtection: false
+      MasterUsername: admin
+      MasterUserPassword: !Ref DBPassword
+      Tags:
+        - Key: Name
+          Value: !Sub ${ProjectName}-db
+
+  # ---------------------------------------------------------------------------
+  # c. SQS: cola de asignacion con cola de mensajes fallidos (DLQ)
+  # ---------------------------------------------------------------------------
+  AsignacionDlq:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub ${ProjectName}-asignacion-dlq
+      # 14 dias (maximo) para revisar los mensajes que fallaron
+      MessageRetentionPeriod: 1209600
+
+  AsignacionQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub ${ProjectName}-asignacion
+      # Mayor que el timeout de la Lambda (29 s): evita procesar dos veces
+      VisibilityTimeout: 60
+      # Tras 5 intentos fallidos el mensaje pasa a la DLQ
+      RedrivePolicy:
+        deadLetterTargetArn: !GetAtt AsignacionDlq.Arn
+        maxReceiveCount: 5
+
+  # ---------------------------------------------------------------------------
+  # d. ECR: un repositorio por microservicio
+  #    ScanOnPush revisa vulnerabilidades; EmptyOnDelete permite borrar el stack
+  #    aunque haya imagenes; la politica conserva las 10 mas recientes
+  # ---------------------------------------------------------------------------
+  RepoAutenticacion:
+    Type: AWS::ECR::Repository
+    Properties:
+      RepositoryName: !Sub ${ProjectName}/autenticacion
+      ImageScanningConfiguration:
+        ScanOnPush: true
+      EmptyOnDelete: true
+      LifecyclePolicy:
+        LifecyclePolicyText: |
+          {"rules":[{"rulePriority":1,"description":"Conservar las ultimas 10 imagenes",
+          "selection":{"tagStatus":"any","countType":"imageCountMoreThan","countNumber":10},
+          "action":{"type":"expire"}}]}
+
+  RepoSolicitudes:
+    Type: AWS::ECR::Repository
+    Properties:
+      RepositoryName: !Sub ${ProjectName}/solicitudes
+      ImageScanningConfiguration:
+        ScanOnPush: true
+      EmptyOnDelete: true
+      LifecyclePolicy:
+        LifecyclePolicyText: |
+          {"rules":[{"rulePriority":1,"description":"Conservar las ultimas 10 imagenes",
+          "selection":{"tagStatus":"any","countType":"imageCountMoreThan","countNumber":10},
+          "action":{"type":"expire"}}]}
+
+  RepoFlota:
+    Type: AWS::ECR::Repository
+    Properties:
+      RepositoryName: !Sub ${ProjectName}/flota
+      ImageScanningConfiguration:
+        ScanOnPush: true
+      EmptyOnDelete: true
+      LifecyclePolicy:
+        LifecyclePolicyText: |
+          {"rules":[{"rulePriority":1,"description":"Conservar las ultimas 10 imagenes",
+          "selection":{"tagStatus":"any","countType":"imageCountMoreThan","countNumber":10},
+          "action":{"type":"expire"}}]}
+
+  RepoRutas:
+    Type: AWS::ECR::Repository
+    Properties:
+      RepositoryName: !Sub ${ProjectName}/rutas
+      ImageScanningConfiguration:
+        ScanOnPush: true
+      EmptyOnDelete: true
+      LifecyclePolicy:
+        LifecyclePolicyText: |
+          {"rules":[{"rulePriority":1,"description":"Conservar las ultimas 10 imagenes",
+          "selection":{"tagStatus":"any","countType":"imageCountMoreThan","countNumber":10},
+          "action":{"type":"expire"}}]}
+
+  # ---------------------------------------------------------------------------
+  # e. Nodos del Swarm: 1 manager y 2 workers repartidos en dos zonas.
+  #    El UserData solo prepara el nodo; el Swarm se inicia en la Fase 2.
+  #    Tienen IP publica para salir a internet (dnf, ECR, SSM) sin NAT Gateway;
+  #    el security group no admite trafico de entrada desde internet
+  # ---------------------------------------------------------------------------
+  Manager:
+    Type: AWS::EC2::Instance
+    Properties:
+      ImageId: !Ref AmiId
+      InstanceType: !Ref InstanceType
+      IamInstanceProfile: LabInstanceProfile
+      KeyName: vockey
+      NetworkInterfaces:
+        - DeviceIndex: '0'
+          SubnetId: !Ref SubnetA
+          GroupSet:
+            - !GetAtt SgSwarm.GroupId
+          AssociatePublicIpAddress: true
+      BlockDeviceMappings:
+        - DeviceName: /dev/xvda
+          Ebs:
+            VolumeType: gp3
+            VolumeSize: 20
+            DeleteOnTermination: true
+      # IMDSv2 con 2 saltos: los contenedores pueden obtener las credenciales del rol (SQS)
+      MetadataOptions:
+        HttpTokens: required
+        HttpPutResponseHopLimit: 2
+      UserData:
+        Fn::Base64: |
+          #!/bin/bash
+          set -euxo pipefail
+          hostnamectl set-hostname rl-manager
+          echo 'preserve_hostname: true' > /etc/cloud/cloud.cfg.d/99-hostname.cfg
+          dnf install -y docker git
+          systemctl enable --now docker
+          usermod -aG docker ec2-user
+          systemctl enable --now amazon-ssm-agent
+          systemctl is-active amazon-ssm-agent
+      Tags:
+        - Key: Name
+          Value: rl-manager
+        - Key: SwarmRole
+          Value: manager
+
+  Worker1:
+    Type: AWS::EC2::Instance
+    Properties:
+      ImageId: !Ref AmiId
+      InstanceType: !Ref InstanceType
+      IamInstanceProfile: LabInstanceProfile
+      KeyName: vockey
+      NetworkInterfaces:
+        - DeviceIndex: '0'
+          SubnetId: !Ref SubnetB
+          GroupSet:
+            - !GetAtt SgSwarm.GroupId
+          AssociatePublicIpAddress: true
+      BlockDeviceMappings:
+        - DeviceName: /dev/xvda
+          Ebs:
+            VolumeType: gp3
+            VolumeSize: 20
+            DeleteOnTermination: true
+      MetadataOptions:
+        HttpTokens: required
+        HttpPutResponseHopLimit: 2
+      UserData:
+        Fn::Base64: |
+          #!/bin/bash
+          set -euxo pipefail
+          hostnamectl set-hostname rl-worker-1
+          echo 'preserve_hostname: true' > /etc/cloud/cloud.cfg.d/99-hostname.cfg
+          dnf install -y docker git
+          systemctl enable --now docker
+          usermod -aG docker ec2-user
+          systemctl enable --now amazon-ssm-agent
+          systemctl is-active amazon-ssm-agent
+      Tags:
+        - Key: Name
+          Value: rl-worker-1
+        - Key: SwarmRole
+          Value: worker
+
+  Worker2:
+    Type: AWS::EC2::Instance
+    Properties:
+      ImageId: !Ref AmiId
+      InstanceType: !Ref InstanceType
+      IamInstanceProfile: LabInstanceProfile
+      KeyName: vockey
+      NetworkInterfaces:
+        - DeviceIndex: '0'
+          SubnetId: !Ref SubnetA
+          GroupSet:
+            - !GetAtt SgSwarm.GroupId
+          AssociatePublicIpAddress: true
+      BlockDeviceMappings:
+        - DeviceName: /dev/xvda
+          Ebs:
+            VolumeType: gp3
+            VolumeSize: 20
+            DeleteOnTermination: true
+      MetadataOptions:
+        HttpTokens: required
+        HttpPutResponseHopLimit: 2
+      UserData:
+        Fn::Base64: |
+          #!/bin/bash
+          set -euxo pipefail
+          hostnamectl set-hostname rl-worker-2
+          echo 'preserve_hostname: true' > /etc/cloud/cloud.cfg.d/99-hostname.cfg
+          dnf install -y docker git
+          systemctl enable --now docker
+          usermod -aG docker ec2-user
+          systemctl enable --now amazon-ssm-agent
+          systemctl is-active amazon-ssm-agent
+      Tags:
+        - Key: Name
+          Value: rl-worker-2
+        - Key: SwarmRole
+          Value: worker
+
+  # ---------------------------------------------------------------------------
+  # f. ALB interno: entrada unica a los microservicios dentro de la VPC.
+  #    El routing mesh de Swarm responde en cualquier nodo, por eso cada target
+  #    group registra las 3 instancias
+  # ---------------------------------------------------------------------------
+  Alb:
+    Type: AWS::ElasticLoadBalancingV2::LoadBalancer
+    Properties:
+      Name: !Sub ${ProjectName}-alb
+      Type: application
+      Scheme: internal
+      Subnets:
+        - !Ref SubnetA
+        - !Ref SubnetB
+      SecurityGroups:
+        - !GetAtt SgAlb.GroupId
+
+  TgSolicitudes:
+    Type: AWS::ElasticLoadBalancingV2::TargetGroup
+    Properties:
+      Name: !Sub ${ProjectName}-tg-solicitudes
+      VpcId: !Ref VpcId
+      TargetType: instance
+      Protocol: HTTP
+      Port: 8082
+      HealthCheckPath: /actuator/health
+      HealthCheckIntervalSeconds: 15
+      HealthyThresholdCount: 2
+      Matcher:
+        HttpCode: '200'
+      TargetGroupAttributes:
+        # Espera corta al retirar un nodo (por defecto son 300 s)
+        - Key: deregistration_delay.timeout_seconds
+          Value: '30'
+      Targets:
+        - Id: !Ref Manager
+        - Id: !Ref Worker1
+        - Id: !Ref Worker2
+
+  TgFlota:
+    Type: AWS::ElasticLoadBalancingV2::TargetGroup
+    Properties:
+      Name: !Sub ${ProjectName}-tg-flota
+      VpcId: !Ref VpcId
+      TargetType: instance
+      Protocol: HTTP
+      Port: 8083
+      HealthCheckPath: /actuator/health
+      HealthCheckIntervalSeconds: 15
+      HealthyThresholdCount: 2
+      Matcher:
+        HttpCode: '200'
+      TargetGroupAttributes:
+        - Key: deregistration_delay.timeout_seconds
+          Value: '30'
+      Targets:
+        - Id: !Ref Manager
+        - Id: !Ref Worker1
+        - Id: !Ref Worker2
+
+  TgRutas:
+    Type: AWS::ElasticLoadBalancingV2::TargetGroup
+    Properties:
+      Name: !Sub ${ProjectName}-tg-rutas
+      VpcId: !Ref VpcId
+      TargetType: instance
+      Protocol: HTTP
+      Port: 8084
+      HealthCheckPath: /actuator/health
+      HealthCheckIntervalSeconds: 15
+      HealthyThresholdCount: 2
+      Matcher:
+        HttpCode: '200'
+      TargetGroupAttributes:
+        - Key: deregistration_delay.timeout_seconds
+          Value: '30'
+      Targets:
+        - Id: !Ref Manager
+        - Id: !Ref Worker1
+        - Id: !Ref Worker2
+
+  ListenerHttp:
+    Type: AWS::ElasticLoadBalancingV2::Listener
+    Properties:
+      LoadBalancerArn: !Ref Alb
+      Port: 80
+      Protocol: HTTP
+      # Todo lo que no coincida con una regla responde 404
+      DefaultActions:
+        - Type: fixed-response
+          FixedResponseConfig:
+            StatusCode: '404'
+            ContentType: text/plain
+            MessageBody: Ruta no encontrada
+
+  ReglaSolicitudes:
+    Type: AWS::ElasticLoadBalancingV2::ListenerRule
+    Properties:
+      ListenerArn: !Ref ListenerHttp
+      Priority: 10
+      Conditions:
+        - Field: path-pattern
+          PathPatternConfig:
+            Values:
+              - /v1/solicitudes*
+      Actions:
+        - Type: forward
+          TargetGroupArn: !Ref TgSolicitudes
+
+  ReglaFlota:
+    Type: AWS::ElasticLoadBalancingV2::ListenerRule
+    Properties:
+      ListenerArn: !Ref ListenerHttp
+      Priority: 20
+      Conditions:
+        - Field: path-pattern
+          PathPatternConfig:
+            Values:
+              - /v1/flota*
+      Actions:
+        - Type: forward
+          TargetGroupArn: !Ref TgFlota
+
+  ReglaRutas:
+    Type: AWS::ElasticLoadBalancingV2::ListenerRule
+    Properties:
+      ListenerArn: !Ref ListenerHttp
+      Priority: 30
+      Conditions:
+        - Field: path-pattern
+          PathPatternConfig:
+            Values:
+              - /v1/rutas*
+      Actions:
+        - Type: forward
+          TargetGroupArn: !Ref TgRutas
+
+# Outputs exportados: las fases siguientes los usan con Fn::ImportValue
+Outputs:
+  RdsEndpoint:
+    Description: Endpoint de RDS MySQL
+    Value: !GetAtt Database.Endpoint.Address
+    Export:
+      Name: !Sub ${ProjectName}-RdsEndpoint
+
+  SqsQueueUrl:
+    Description: URL de la cola de asignacion
+    Value: !Ref AsignacionQueue
+    Export:
+      Name: !Sub ${ProjectName}-SqsQueueUrl
+
+  SqsQueueArn:
+    Description: ARN de la cola de asignacion
+    Value: !GetAtt AsignacionQueue.Arn
+    Export:
+      Name: !Sub ${ProjectName}-SqsQueueArn
+
+  SqsDlqArn:
+    Description: ARN de la cola de mensajes fallidos
+    Value: !GetAtt AsignacionDlq.Arn
+    Export:
+      Name: !Sub ${ProjectName}-SqsDlqArn
+
+  EcrAutenticacionUri:
+    Description: Repositorio ECR de autenticacion
+    Value: !GetAtt RepoAutenticacion.RepositoryUri
+    Export:
+      Name: !Sub ${ProjectName}-EcrAutenticacionUri
+
+  EcrSolicitudesUri:
+    Description: Repositorio ECR de solicitudes
+    Value: !GetAtt RepoSolicitudes.RepositoryUri
+    Export:
+      Name: !Sub ${ProjectName}-EcrSolicitudesUri
+
+  EcrFlotaUri:
+    Description: Repositorio ECR de flota
+    Value: !GetAtt RepoFlota.RepositoryUri
+    Export:
+      Name: !Sub ${ProjectName}-EcrFlotaUri
+
+  EcrRutasUri:
+    Description: Repositorio ECR de rutas
+    Value: !GetAtt RepoRutas.RepositoryUri
+    Export:
+      Name: !Sub ${ProjectName}-EcrRutasUri
+
+  AlbDnsName:
+    Description: DNS del ALB interno
+    Value: !GetAtt Alb.DNSName
+    Export:
+      Name: !Sub ${ProjectName}-AlbDnsName
+
+  AlbListenerArn:
+    Description: ARN del listener HTTP del ALB
+    Value: !Ref ListenerHttp
+    Export:
+      Name: !Sub ${ProjectName}-AlbListenerArn
+
+  ManagerInstanceId:
+    Description: ID de rl-manager
+    Value: !Ref Manager
+    Export:
+      Name: !Sub ${ProjectName}-ManagerInstanceId
+
+  ManagerPrivateIp:
+    Description: IP privada de rl-manager
+    Value: !GetAtt Manager.PrivateIp
+    Export:
+      Name: !Sub ${ProjectName}-ManagerPrivateIp
+
+  Worker1InstanceId:
+    Description: ID de rl-worker-1
+    Value: !Ref Worker1
+    Export:
+      Name: !Sub ${ProjectName}-Worker1InstanceId
+
+  Worker1PrivateIp:
+    Description: IP privada de rl-worker-1
+    Value: !GetAtt Worker1.PrivateIp
+    Export:
+      Name: !Sub ${ProjectName}-Worker1PrivateIp
+
+  Worker2InstanceId:
+    Description: ID de rl-worker-2
+    Value: !Ref Worker2
+    Export:
+      Name: !Sub ${ProjectName}-Worker2InstanceId
+
+  Worker2PrivateIp:
+    Description: IP privada de rl-worker-2
+    Value: !GetAtt Worker2.PrivateIp
+    Export:
+      Name: !Sub ${ProjectName}-Worker2PrivateIp
+
+  SgLambdaId:
+    Description: Security group para las Lambdas
+    Value: !GetAtt SgLambda.GroupId
+    Export:
+      Name: !Sub ${ProjectName}-SgLambdaId
+
+  SgVpcLinkId:
+    Description: Security group para el VPC Link
+    Value: !GetAtt SgVpcLink.GroupId
+    Export:
+      Name: !Sub ${ProjectName}-SgVpcLinkId
+
+  SubnetAId:
+    Description: Subred A
+    Value: !Ref SubnetA
+    Export:
+      Name: !Sub ${ProjectName}-SubnetAId
+
+  SubnetBId:
+    Description: Subred B
+    Value: !Ref SubnetB
+    Export:
+      Name: !Sub ${ProjectName}-SubnetBId

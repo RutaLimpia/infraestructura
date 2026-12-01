@@ -10,3 +10,7 @@ secrets/
 *.ppk
 .aws/
 credentials
+
+# AWS (CloudFormation): contraseña de RDS y salidas del stack
+aws/.secretos.env
+aws/salidas.env
