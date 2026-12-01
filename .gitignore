@@ -14,3 +14,6 @@ credentials
 # AWS (CloudFormation): contraseña de RDS y salidas del stack
 aws/.secretos.env
 aws/salidas.env
+
+# Salidas de otras cuentas (por ejemplo, aws/salidas.env.cuenta-anterior)
+aws/salidas.env.*

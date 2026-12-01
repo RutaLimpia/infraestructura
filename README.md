@@ -1,5 +1,7 @@
 # RutaLimpia - Infraestructura
 
+[![CI/CD](https://github.com/RutaLimpia/infraestructura/actions/workflows/ci-cd.yml/badge.svg)](https://github.com/RutaLimpia/infraestructura/actions/workflows/ci-cd.yml)
+
 Documentación de arquitectura y despliegue del caso RutaLimpia, en AWS y con Docker Swarm.
 
 ## Tabla de contenido
@@ -49,6 +51,13 @@ Documentación de arquitectura y despliegue del caso RutaLimpia, en AWS y con Do
   - [Access logs](#access-logs)
   - [Desplegar](#desplegar)
   - [Ejemplos](#ejemplos)
+- [CI/CD](#cicd)
+  - [Pipelines por repositorio](#pipelines-por-repositorio)
+  - [Pipeline de infraestructura (IE5)](#pipeline-de-infraestructura-ie5)
+  - [Credenciales del Learner Lab](#credenciales-del-learner-lab)
+  - [Versiones por servicio](#versiones-por-servicio)
+  - [Actualizar un servicio](#actualizar-un-servicio)
+  - [Escaneo de ECR](#escaneo-de-ecr)
 - [Reconstrucción en otra cuenta](#reconstrucción-en-otra-cuenta)
 
 ## Contenido
@@ -66,6 +75,9 @@ Documentación de arquitectura y despliegue del caso RutaLimpia, en AWS y con Do
 | `aws/api.yml`, `aws/desplegar-api.sh` | API Gateway: plantilla CloudFormation y su despliegue. |
 | `aws/dlq-reprocesar.sh` | Devuelve los mensajes de la DLQ a la cola de asignación. |
 | `aws/swarm-*.sh`, `aws/guardar-secretos.sh`, `aws/subir-imagenes.sh` | Swarm en AWS: secretos, clúster, imágenes, despliegue y estado, por SSM. |
+| `aws/swarm-actualizar-servicio.sh` | Actualiza un solo servicio del Swarm a una imagen (lo usan los pipelines de los microservicios). |
+| `aws/actualizar-credenciales-github.sh` | Sube las credenciales del Learner Lab a GitHub como secrets de los pipelines. |
+| `.github/workflows/ci-cd.yml` | Pipeline de infraestructura como código: valida, aprovisiona y comprueba. |
 
 ## Repositorios del sistema
 
@@ -399,7 +411,7 @@ Todos los microservicios declaran `placement.preferences: spread: node.labels.zo
 
 - **Disponibilidad:** con las réplicas en zonas distintas, la caída de una zona deja al menos una tarea atendiendo (para los servicios con 2 réplicas).
 - Es una **preferencia**, no una restricción: si solo queda una zona, las tareas se ubican igual.
-- **Limitación:** al actualizar con `start-first`, la tarea nueva se ubica mientras la antigua aún cuenta en su zona, y las réplicas pueden terminar juntas. En el primer despliegue con la preferencia, los tres servicios de 2 réplicas quedaron en una sola zona. Por eso `swarm-desplegar.sh` ejecuta al final `swarm-rebalancear.sh`, que baja a 1 y vuelve a subir los servicios afectados: siguen atendiendo, sin redundancia durante el arranque.
+- **Limitación:** al actualizar con `start-first`, la tarea nueva se ubica mientras la antigua aún cuenta en su zona, y las réplicas pueden terminar juntas. En el primer despliegue con la preferencia, los tres servicios de 2 réplicas quedaron en una sola zona. Por eso existe `swarm-rebalancear.sh` (también `swarm-desplegar.sh --rebalancear`), que baja a 1 y vuelve a subir los servicios afectados: siguen atendiendo, sin redundancia durante el arranque. **No se ejecuta en cada despliegue** (reinicia servicios): se usa a mano cuando `swarm-estado.sh` muestra réplicas juntas.
 - Las zonas no tienen la misma capacidad: `us-east-1b` tiene un solo nodo, que recibe una réplica de cada servicio repartido.
 - **Local:** el nodo no tiene la etiqueta y el stack se despliega igual. Para ver la preferencia aplicada: `docker node update --label-add zona=local <nodo>`.
 
@@ -634,25 +646,28 @@ bash aws/swarm-estado.sh        # comprobar
 | `swarm-iniciar.sh` | los 3 nodos | `swarm init` en el manager, publica el token, une los workers y etiqueta cada nodo con `zona=<AZ>`. |
 | `swarm-secretos.sh` | manager | Crea los secrets del Swarm desde Parameter Store. `--rotar` los recrea (requiere quitar el stack). |
 | `subir-imagenes.sh` | tu equipo → ECR | Construye `linux/amd64` de a una imagen y sube las etiquetas `TAG` y `latest`. |
-| `swarm-desplegar.sh` | manager | Copia el compose, inicia sesión en ECR con el rol de la instancia, despliega y espera las réplicas. |
+| `swarm-desplegar.sh` | manager | Copia el compose, toma el lock de despliegue, inicia sesión en ECR con el rol de la instancia, despliega con la versión de cada servicio guardada en SSM y espera las réplicas. Con `--rebalancear` reparte además las réplicas entre zonas. |
+| `swarm-actualizar-servicio.sh <servicio> <tag>` | manager | Actualiza **un** servicio: lock, login en ECR, `docker service update`, espera, comprobación de salud y registro del tag en SSM. Es el paso de despliegue de los pipelines. |
+| `actualizar-credenciales-github.sh` | tu equipo → GitHub | Sube las credenciales del lab como secrets de la organización. Ejecutar al iniciar cada sesión del lab. |
 | `swarm-estado.sh` | manager y ALB | Nodos, servicios, tareas por nodo y salud de los target groups. |
-| `swarm-rebalancear.sh` | manager | Reparte entre zonas los servicios cuyas réplicas quedaron juntas. `swarm-desplegar.sh` lo ejecuta al final. |
+| `swarm-rebalancear.sh` | manager | Reparte entre zonas los servicios cuyas réplicas quedaron juntas. Reinicia servicios: se ejecuta a mano o con `swarm-desplegar.sh --rebalancear`, no en cada despliegue. |
 | `swarm-comando.sh "<cmd>"` | manager | Ejecuta un comando cualquiera. Útil para la demostración y para depurar. |
 
 Se pueden repetir: lo que ya está hecho se conserva o se informa (`swarm-iniciar.sh` vuelve a guardar el token cada vez).
 
 | Variable | Scripts | Por defecto |
 |---|---|---|
-| `TAG` | `subir-imagenes`, `swarm-desplegar` | `1.1` |
+| `TAG` | `subir-imagenes`, `swarm-desplegar` | `1.1` en `subir-imagenes`. En `swarm-desplegar`, si se define, fuerza esa versión en los 4 servicios; si no, se usa la de SSM |
+| `ESPERA_LOCK` | `swarm-desplegar`, `swarm-actualizar-servicio` | `900` segundos |
 | `TIMEOUT` | `swarm-desplegar`, `swarm-comando` | `600` y `300` segundos |
 | `DB_POOL_SIZE` | `swarm-desplegar` | `5` |
 | `DB_PASSWORD`, `JWT_SECRET` | `guardar-secretos` | de `aws/.secretos.env` |
 
-**Publicar una versión nueva:** `TAG=1.2 bash aws/subir-imagenes.sh && TAG=1.2 bash aws/swarm-desplegar.sh`. Se actualiza de a una réplica, con `start-first` y rollback automático (ver [decisiones técnicas](#decisiones-técnicas)).
+**Publicar una versión nueva a mano:** `TAG=1.2 bash aws/subir-imagenes.sh && TAG=1.2 bash aws/swarm-desplegar.sh`. Se actualiza de a una réplica, con `start-first` y rollback automático (ver [decisiones técnicas](#decisiones-técnicas)). Un solo servicio: `bash aws/swarm-actualizar-servicio.sh <servicio> <tag>`. En el día a día lo hacen los pipelines (ver [CI/CD](#cicd)).
 
-El `TAG` por defecto (`1.1`) corresponde al código actual, para que un despliegue sin variables no vuelva a una versión anterior. Por lo mismo, `subir-imagenes.sh` sin `TAG` sobrescribe la `1.1`: usa una etiqueta nueva para cada versión. **En la Fase 5 el pipeline etiquetará las imágenes con el SHA del commit** y no dependerá de este valor.
+**Versión de cada servicio.** El compose usa una variable por servicio (`TAG_AUTENTICACION`, `TAG_SOLICITUDES`, `TAG_FLOTA` y `TAG_RUTAS`, `1.1` por defecto). En AWS, la versión desplegada de cada uno queda en Parameter Store (`/rutalimpia/tag/<servicio>`) y `swarm-desplegar.sh` la lee: redesplegar el stack nunca revierte un servicio a una versión antigua. Si defines `TAG`, se fuerza en los 4 y se guarda al terminar. Detalle en [Versiones por servicio](#versiones-por-servicio).
 
-**Pipeline:** los scripts no hacen preguntas. Necesitan credenciales de AWS y, para `guardar-secretos.sh`, `DB_PASSWORD` y `JWT_SECRET` como secretos del pipeline.
+**Pipeline:** los scripts de `aws/` no hacen preguntas (salvo `eliminar-infra.sh`, que pide confirmar) y funcionan en un runner de GitHub Actions: no dependen de `aws/salidas.env` (si falta, leen los outputs del stack) ni de `aws/.secretos.env` (`desplegar-infra.sh` conserva la contraseña de RDS del stack existente y, en un pipeline, **nunca genera una nueva**). Necesitan credenciales de AWS y, para `guardar-secretos.sh`, `DB_PASSWORD` y `JWT_SECRET`.
 
 ### Manejo de secretos
 
@@ -885,6 +900,117 @@ curl -i "$API_URL/v1/rutas/conductor/1/hojas" -H "Authorization: Bearer $ANA" # 
 curl -i "$API_URL/v1/flota/camiones"                                          # 404: no publicada
 ```
 
+## CI/CD
+
+Cada repositorio tiene su pipeline en `.github/workflows/ci-cd.yml` (GitHub Actions) y una insignia con su estado. Todos despliegan en la cuenta del Learner Lab, con las credenciales que se cargan como secrets ([más abajo](#credenciales-del-learner-lab)): **solo funcionan con el lab encendido** y los secrets al día.
+
+### Pipelines por repositorio
+
+| Repositorio | Etapas | Despliega |
+|---|---|---|
+| `ms-flota`, `ms-solicitudes`, `ms-rutas` | `test` → `build-push` → `deploy` | Un servicio del Swarm |
+| `ms-autenticacion` | `test` → `package` → `deploy-lambda` → `smoke`; y `test` → `build-push` → `deploy-swarm` | Las 2 Lambdas y el servicio del Swarm |
+| `ms-asignacion` | `test` → `package` → `deploy` → `smoke` | La Lambda de asignación |
+| `infraestructura` | `validate` → `provision-infra` → `provision-api` → `deploy-swarm` → `smoke` | CloudFormation, API Gateway y el stack del Swarm |
+
+Los microservicios se disparan con un push a `main` (salvo que solo cambien archivos `.md`) o a mano (`workflow_dispatch`). Cada repositorio despliega de a uno: si llega otro push durante un despliegue, espera sin cancelarlo.
+
+**Trazabilidad.** Las imágenes se etiquetan con el SHA completo del commit y llevan la etiqueta `org.opencontainers.image.revision`; ese tag es el que queda en SSM. Cada ejecución escribe un resumen (servicio, tag, commit, imagen desplegada y réplicas) y el entorno `dev` de GitHub muestra la URL del API. Para ver qué commit corre en el Swarm: `aws ssm get-parameter --name /rutalimpia/tag/flota`.
+
+**Orden del primer despliegue.** `infraestructura` primero: los pipelines de los microservicios descargan de ahí los scripts de despliegue.
+
+### Pipeline de infraestructura (IE5)
+
+```
+   push a main (aws/**, swarm/**, .github/**)  o  workflow_dispatch
+                              │
+                              ▼
+        ┌──────────────────────────────────────────────┐
+        │ validate                                     │
+        │  cfn-lint y validate-template (infra, api)   │
+        │  shellcheck de los .sh                       │
+        │  docker compose config del stack             │
+        └──────────────────────┬───────────────────────┘
+                               ▼
+        ┌──────────────────────────────────────────────┐
+        │ provision-infra   aws/desplegar-infra.sh     │──► stack rutalimpia-infra
+        │  EC2 (Swarm) · RDS · SQS + DLQ · ECR · ALB   │    (CloudFormation)
+        └──────────────────────┬───────────────────────┘
+                               ▼
+        ┌──────────────────────────────────────────────┐
+        │ provision-api     aws/desplegar-api.sh       │──► stack rutalimpia-api
+        │  API Gateway · authorizer · VPC Link · logs  │    (CloudFormation)
+        └──────────────────────┬───────────────────────┘
+                               ▼
+        ┌──────────────────────────────────────────────┐
+        │ deploy-swarm      aws/swarm-desplegar.sh     │──► stack Docker Swarm
+        │  versiones desde SSM (/rutalimpia/tag/*)     │    (por SSM, en rl-manager)
+        └──────────────────────┬───────────────────────┘
+                               ▼
+        ┌──────────────────────────────────────────────┐
+        │ smoke   3 target groups healthy              │
+        │         /v1/flota/camiones → 404             │
+        │         POST /v1/solicitudes sin token → 401 │
+        │         login inválido → 401                 │
+        └──────────────────────────────────────────────┘
+```
+
+| Etapa | Recursos que provisiona o configura | Por qué es IaC |
+|---|---|---|
+| `provision-infra` | Base de datos (RDS MySQL 8.4), cola SQS y su DLQ (`MaxReceiveCount` 60), repositorios ECR, 3 EC2 del Swarm, ALB interno, grupos de seguridad y outputs | `infra.yml` declara los recursos; CloudFormation calcula y aplica solo la diferencia |
+| `provision-api` | API Gateway HTTP, authorizer Lambda, VPC Link, throttling y access logs | `api.yml` versionada; lee las Lambdas y la red desde los outputs de los otros stacks |
+| `deploy-swarm` | Servicios, red overlay y secrets del Swarm en las EC2 | `docker-compose.yml` declarativo; las versiones salen de SSM |
+
+- **Idempotente:** si nada cambió, no se modifica nada. La contraseña de RDS no se genera ni se imprime: el stack existente conserva la suya.
+- **El mismo código en el equipo y en el runner:** los scripts de `aws/` son los de siempre; el pipeline solo los invoca. Eso permitió [reconstruir todo en otra cuenta](#reconstrucción-en-otra-cuenta) sin pasos manuales.
+- **Seguridad en el pipeline:** el repositorio no guarda secretos ni credenciales. La contraseña de RDS y la clave JWT viven en Parameter Store y las credenciales de AWS en secrets de GitHub.
+
+### Credenciales del Learner Lab
+
+Cambian en cada sesión del lab. **Cada vez que lo inicies**, copia las credenciales a `~/.aws/credentials` (AWS Details > AWS CLI) y ejecuta:
+
+```bash
+bash aws/actualizar-credenciales-github.sh
+```
+
+Comprueba las credenciales, detecta si tu usuario de `gh` es administrador de la organización y crea o actualiza `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` y `AWS_SESSION_TOKEN`: como secrets de la **organización** `RutaLimpia` (todos los repositorios) si eres admin; si no, en cada uno de los 6 repositorios. Los valores van por stdin y no se imprimen. Requiere `gh auth login` con el scope `admin:org`. Si un pipeline falla con `ExpiredToken` o `InvalidClientTokenId`, faltó este paso.
+
+### Versiones por servicio
+
+Cada servicio tiene su propia versión en el compose (`TAG_AUTENTICACION`, `TAG_SOLICITUDES`, `TAG_FLOTA`, `TAG_RUTAS`). La versión **desplegada** queda en Parameter Store, como `String` (no es un secreto):
+
+| Parámetro | Contenido |
+|---|---|
+| `/rutalimpia/tag/autenticacion` | tag de la imagen en ejecución (el SHA del commit; `1.1` al inicio) |
+| `/rutalimpia/tag/solicitudes`, `/rutalimpia/tag/flota`, `/rutalimpia/tag/rutas` | ídem |
+
+- `swarm-actualizar-servicio.sh` lo escribe **solo si** la actualización terminó bien.
+- `swarm-desplegar.sh` lo lee (dentro del manager, con el lock tomado) y despliega el stack con esas versiones: aplicar de nuevo el compose no revierte ningún servicio. Si el parámetro no existe, usa `TAG` o `1.1`.
+- Si defines `TAG`, se fuerza en los 4 servicios y, al terminar, queda registrado en SSM.
+
+### Actualizar un servicio
+
+```bash
+bash aws/swarm-actualizar-servicio.sh <servicio> <tag>      # autenticacion | solicitudes | flota | rutas
+```
+
+En `rl-manager`, por SSM:
+
+1. Toma un lock (`flock` en `/var/lock/rutalimpia-deploy`): dos pipelines no despliegan a la vez. Espera hasta `ESPERA_LOCK` (900 s). El mismo lock lo usa `swarm-desplegar.sh`.
+2. Inicia sesión en ECR con el rol de la instancia.
+3. `docker service update --with-registry-auth --image <ECR>/rutalimpia/<servicio>:<tag>`, de a una réplica y con `start-first` (sin caída).
+4. Espera a que converja. **Falla** si la actualización termina en rollback o queda en pausa.
+5. Comprueba que `/actuator/health` responda `UP` en `127.0.0.1:<puerto>`.
+6. Solo entonces guarda el tag en `/rutalimpia/tag/<servicio>`.
+
+Si algo falla, Swarm revierte solo (`failure_action: rollback`), el script termina con error y el parámetro conserva la versión anterior.
+
+### Escaneo de ECR
+
+Cada imagen se escanea al subirla. El pipeline espera el resultado, lo resume por severidad en el resumen de la ejecución y muestra los hallazgos **CRITICAL como advertencia visible, sin bloquear**. Es una decisión consciente: en el laboratorio no hay otra forma de corregir una imagen base ajena al cambio, y bloquear dejaría sin despliegue por una vulnerabilidad que el commit no introdujo. En producción conviene bloquear los CRITICAL con corrección disponible.
+
+Las imágenes ejecutan `apk upgrade` al construirse: la imagen base fijada por digest traía `zlib` y `openssl` con hallazgos que Alpine ya había corregido.
+
 ## Reconstrucción en otra cuenta
 
 Toda la infraestructura se crea con los scripts y las plantillas de este repositorio, así que si la cuenta del laboratorio se desactiva se reconstruye en otra sin pasos manuales. Se hizo así tras la desactivación de la cuenta anterior.
@@ -912,6 +1038,8 @@ Toda la infraestructura se crea con los scripts y las plantillas de este reposit
 | 10 | Borrar `ms-autenticacion/.serverless` y `ms-asignacion/.serverless`: contienen la contraseña de la base y la clave JWT | — |
 
 **Total: 1.738 s (≈ 29 min)**, con `mvn package` ejecutando los tests. Los pasos 1 (RDS), 7 (VPC y Lambda) y 9 (VPC Link) son los más lentos.
+
+Al terminar, `bash aws/actualizar-credenciales-github.sh` apunta los pipelines a la cuenta nueva (ver [CI/CD](#cicd)); `swarm-desplegar.sh` crea los parámetros `/rutalimpia/tag/*`.
 
 **Qué se pierde:** solo los datos de RDS (usuarios, solicitudes, camiones, hojas de ruta y paradas), que se vuelven a crear. Las imágenes se reconstruyen desde el código (paso 5) y la contraseña y la clave JWT se reutilizan. La URL del API cambia: la vigente queda en `API_URL`.
 

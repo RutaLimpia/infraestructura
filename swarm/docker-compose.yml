@@ -6,12 +6,16 @@
 # Usar los scripts de swarm/scripts/. Ojo: "docker stack deploy" NO lee archivos .env,
 # las variables se toman del entorno de la terminal.
 #
-# Variables: REGISTRY (rutalimpia), TAG (1.1), DB_HOST (mysql), DB_USER (root),
+# Variables: REGISTRY (rutalimpia), DB_HOST (mysql), DB_USER (root),
 #            SQS_QUEUE_URL (vacío = SQS simulado), DB_POOL_SIZE (5 conexiones por réplica)
+# Versión de cada imagen, por servicio: TAG_AUTENTICACION, TAG_SOLICITUDES, TAG_FLOTA y TAG_RUTAS
+# (1.1 por defecto). Así un servicio se actualiza sin tocar a los demás. Los scripts de swarm/ las
+# completan desde TAG; los de aws/ las leen de SSM (/rutalimpia/tag/<servicio>), de modo que
+# redesplegar el stack nunca revierte un servicio a una versión antigua.
 
 services:
   autenticacion:
-    image: ${REGISTRY:-rutalimpia}/autenticacion:${TAG:-1.1}
+    image: ${REGISTRY:-rutalimpia}/autenticacion:${TAG_AUTENTICACION:-1.1}
     # build solo lo usa "docker compose build"; Swarm lo ignora
     build:
       context: ../../ms-autenticacion
@@ -86,7 +90,7 @@ services:
         com.rutalimpia.servicio: autenticacion
 
   solicitudes:
-    image: ${REGISTRY:-rutalimpia}/solicitudes:${TAG:-1.1}
+    image: ${REGISTRY:-rutalimpia}/solicitudes:${TAG_SOLICITUDES:-1.1}
     build:
       context: ../../ms-solicitudes
     environment:
@@ -153,7 +157,7 @@ services:
         com.rutalimpia.servicio: solicitudes
 
   flota:
-    image: ${REGISTRY:-rutalimpia}/flota:${TAG:-1.1}
+    image: ${REGISTRY:-rutalimpia}/flota:${TAG_FLOTA:-1.1}
     build:
       context: ../../ms-flota
     environment:
@@ -216,7 +220,7 @@ services:
         com.rutalimpia.servicio: flota
 
   rutas:
-    image: ${REGISTRY:-rutalimpia}/rutas:${TAG:-1.1}
+    image: ${REGISTRY:-rutalimpia}/rutas:${TAG_RUTAS:-1.1}
     build:
       context: ../../ms-rutas
     environment:

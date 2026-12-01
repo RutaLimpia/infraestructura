@@ -1,0 +1,217 @@
+name: CI/CD
+
+# Pipeline de infraestructura como código (IE5): valida, aprovisiona y comprueba.
+#
+#   validate --> provision-infra --> provision-api --> deploy-swarm --> smoke
+#
+#   validate         cfn-lint y validate-template de infra.yml y api.yml, shellcheck de todos los .sh y
+#                    "docker compose config" del stack. Nada se despliega si esto falla.
+#   provision-infra  aws/desplegar-infra.sh: crea o actualiza el stack rutalimpia-infra (CloudFormation):
+#                    EC2 del Swarm, RDS, SQS con su DLQ, ECR, ALB y los grupos de seguridad.
+#   provision-api    aws/desplegar-api.sh: crea o actualiza el stack rutalimpia-api (API Gateway, authorizer,
+#                    VPC Link, throttling y access logs).
+#   deploy-swarm     aws/swarm-desplegar.sh: aplica el stack de Docker Swarm con la versión de cada servicio
+#                    guardada en SSM (/rutalimpia/tag/<servicio>): no revierte ninguno a una versión antigua.
+#   smoke            una petición por chequeo: target groups healthy y respuestas del API.
+#
+# Es idempotente: si nada cambió, CloudFormation y Swarm no modifican nada. La contraseña de RDS nunca
+# se genera aquí: el stack existente conserva la suya (desplegar-infra.sh).
+# Las credenciales de AWS Learner Lab cambian en cada sesión del lab: se actualizan con
+# aws/actualizar-credenciales-github.sh. Sin el lab encendido, el pipeline falla.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'aws/**'
+      - 'swarm/**'
+      - '.github/**'
+  workflow_dispatch:
+
+# Un despliegue a la vez, sin cancelar el que está en curso
+concurrency:
+  group: ci-cd-${{ github.repository }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  AWS_REGION: us-east-1
+
+jobs:
+  validate:
+    name: Validar plantillas y scripts
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: cfn-lint
+        run: |
+          pip install --quiet cfn-lint
+          # Las advertencias se muestran; solo los errores detienen el pipeline
+          cfn-lint --non-zero-exit-code error aws/infra.yml aws/api.yml
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: validate-template
+        run: |
+          for plantilla in infra api; do
+            aws cloudformation validate-template --template-body "file://aws/$plantilla.yml" >/dev/null
+            echo "aws/$plantilla.yml: válida"
+          done
+
+      - name: shellcheck
+        run: |
+          mapfile -t scripts < <(git ls-files '*.sh')
+          echo "Revisando ${#scripts[@]} scripts"
+          # Advertencias y errores detienen el pipeline; las notas de estilo (info) no
+          shellcheck -x -S warning "${scripts[@]}"
+
+      - name: docker compose config
+        run: docker compose -f swarm/docker-compose.yml config --quiet
+
+  provision-infra:
+    name: Aprovisionar la infraestructura
+    needs: validate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: desplegar-infra.sh (RDS, SQS + DLQ, ECR, EC2 y ALB)
+        run: bash aws/desplegar-infra.sh
+
+  provision-api:
+    name: Aprovisionar el API Gateway
+    needs: provision-infra
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: desplegar-api.sh
+        run: bash aws/desplegar-api.sh
+
+  deploy-swarm:
+    name: Desplegar el stack en el Swarm
+    needs: provision-api
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      # Las versiones salen de SSM; sin --rebalancear, que reinicia servicios
+      - name: swarm-desplegar.sh
+        run: bash aws/swarm-desplegar.sh
+
+  smoke:
+    name: Smoke test
+    needs: deploy-swarm
+    runs-on: ubuntu-latest
+    environment:
+      name: dev
+      url: ${{ steps.api.outputs.url }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: URL pública del API
+        id: api
+        run: |
+          url="$(aws cloudformation describe-stacks --stack-name rutalimpia-api \
+            --query "Stacks[0].Outputs[?OutputKey=='ApiUrl'].OutputValue | [0]" --output text)"
+          echo "url=$url" >> "$GITHUB_OUTPUT"
+
+      - name: Target groups del ALB
+        run: |
+          fallo=0
+          {
+            echo "### Smoke test"
+            echo
+            echo "| Chequeo | Resultado | Esperado |"
+            echo "|---|---|---|"
+          } >> "$GITHUB_STEP_SUMMARY"
+          for s in solicitudes flota rutas; do
+            arn="$(aws elbv2 describe-target-groups --names "rutalimpia-tg-$s" --query 'TargetGroups[0].TargetGroupArn' --output text)"
+            # Tras desplegar, los destinos pueden tardar un poco en pasar a healthy
+            for _ in $(seq 1 12); do
+              estados="$(aws elbv2 describe-target-health --target-group-arn "$arn" \
+                --query 'TargetHealthDescriptions[].TargetHealth.State' --output text)"
+              [ "$(tr '\t' '\n' <<<"$estados" | grep -c '^healthy$')" = "3" ] && break
+              sleep 10
+            done
+            sanos="$(tr '\t' '\n' <<<"$estados" | grep -c '^healthy$' || true)"
+            echo "| Target group \`rutalimpia-tg-$s\` | $sanos de 3 healthy | 3 de 3 |" >> "$GITHUB_STEP_SUMMARY"
+            [ "$sanos" = "3" ] || { echo "::error::rutalimpia-tg-$s tiene $sanos de 3 destinos healthy ($estados)."; fallo=1; }
+          done
+          exit "$fallo"
+
+      # Una petición por chequeo. El 404 y los 401 los responde API Gateway sin llegar al Swarm
+      - name: API Gateway
+        run: |
+          url="${{ steps.api.outputs.url }}"
+          fallo=0
+          chequear() {   # <descripción> <esperado> <argumentos de curl...>
+            local descripcion="$1" esperado="$2"; shift 2
+            local codigo
+            codigo="$(curl -s -o /dev/null -w '%{http_code}' --max-time 60 --retry 2 --retry-delay 10 "$@")"
+            echo "| $descripcion | $codigo | $esperado |" >> "$GITHUB_STEP_SUMMARY"
+            [ "$codigo" = "$esperado" ] || { echo "::error::$descripcion respondió $codigo y debía responder $esperado."; fallo=1; }
+          }
+          chequear "GET /v1/flota/camiones (no publicada)" 404 "$url/v1/flota/camiones"
+          chequear "POST /v1/solicitudes sin token" 401 -X POST "$url/v1/solicitudes" -H 'Content-Type: application/json' -d '{}'
+          chequear "POST /v1/auth/login con credenciales inválidas" 401 -X POST "$url/v1/auth/login" \
+            -H 'Content-Type: application/json' -d '{"email":"smoke@invalido.test","password":"credencial-invalida"}'
+          exit "$fallo"
+
+      - name: Resumen de la infraestructura
+        if: success()
+        run: |
+          salida() { aws cloudformation describe-stacks --stack-name rutalimpia-infra \
+            --query "Stacks[0].Outputs[?OutputKey=='$1'].OutputValue | [0]" --output text; }
+          cola="$(salida SqsQueueUrl)"
+          {
+            echo
+            echo "### Infraestructura (stack rutalimpia-infra)"
+            echo
+            echo "| Recurso | Valor |"
+            echo "|---|---|"
+            echo "| API pública | ${{ steps.api.outputs.url }} |"
+            echo "| RDS | \`$(salida RdsEndpoint)\` |"
+            echo "| Cola SQS | \`${cola##*/}\` |"
+            echo "| ALB interno | \`$(salida AlbDnsName)\` |"
+            echo "| Manager del Swarm | \`$(salida ManagerInstanceId)\` |"
+            echo "| Commit | [\`${GITHUB_SHA::7}\`]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/commit/$GITHUB_SHA) |"
+          } >> "$GITHUB_STEP_SUMMARY"

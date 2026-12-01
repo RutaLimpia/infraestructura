@@ -3,7 +3,9 @@
 #
 # Uso: desplegar-infra.sh
 # Variables opcionales:
-#   DB_PASSWORD    contraseña de RDS (12 caracteres o más). Si no está, se usa aws/.secretos.env
+#   DB_PASSWORD    contraseña de RDS (12 caracteres o más). Si no está, se usa aws/.secretos.env;
+#                  si tampoco existe y el stack ya existe, se conserva la contraseña actual.
+#                  En un pipeline (CI) nunca se genera una: sin stack y sin DB_PASSWORD, falla
 #   PROJECT_NAME   por defecto rutalimpia
 #   INSTANCE_TYPE  por defecto el de la plantilla (t3.medium)
 #   MAX_RECEIVE_COUNT  intentos antes de la DLQ; por defecto el de la plantilla (60)
@@ -54,9 +56,9 @@ elif [ -f "$ARCHIVO_SECRETOS" ] && grep -q '^DB_PASSWORD=' "$ARCHIVO_SECRETOS"; 
 elif $EXISTE; then
     # Generar otra cambiaría la contraseña de una base en uso
     aviso "No hay DB_PASSWORD ni aws/.secretos.env: se conserva la contraseña actual de RDS."
-elif [ -n "${CI:-}" ]; then
-    # En un runner efímero el archivo se perdería junto con la contraseña
-    error "En un pipeline define DB_PASSWORD como secreto: no se genera una contraseña."
+elif [ -n "${CI:-}${GITHUB_ACTIONS:-}" ]; then
+    # En un runner efímero el archivo se perdería junto con la contraseña: nunca se genera una
+    error "El stack $STACK no existe y falta DB_PASSWORD. En un pipeline la contraseña de RDS debe venir de un secreto (DB_PASSWORD, 12 caracteres o más): no se genera una nueva."
 else
     CLAVE="$(head -c 1024 /dev/urandom | LC_ALL=C tr -dc 'A-Za-z0-9' | cut -c1-20)"
     [ "${#CLAVE}" -eq 20 ] || error "No se pudo generar la contraseña."

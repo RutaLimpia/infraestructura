@@ -3,7 +3,9 @@
 #
 # Uso: 05-desplegar.sh [--con-mysql]
 #   --con-mysql   incluye MySQL (entorno local). En AWS no se usa: definir DB_HOST con RDS.
-# Variables: REGISTRY, TAG, DB_HOST, DB_USER, SQS_QUEUE_URL
+# Variables: REGISTRY, DB_HOST, DB_USER, SQS_QUEUE_URL
+#            TAG_AUTENTICACION, TAG_SOLICITUDES, TAG_FLOTA y TAG_RUTAS: versión de cada imagen.
+#            Si no se definen, valen TAG (por defecto 1.1).
 #            TIMEOUT  segundos máximos de espera (por defecto 600)
 set -euo pipefail
 DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -54,7 +56,13 @@ for s in $(servicios_del_stack); do
     ANTES["$s"]="$(ultima_actualizacion "$s")"
 done
 
-info "Desplegando el stack $STACK (REGISTRY=${REGISTRY:-rutalimpia}, TAG=${TAG:-1.1})..."
+# El compose usa una versión por servicio. Lo que no venga definido toma TAG
+for s in AUTENTICACION SOLICITUDES FLOTA RUTAS; do
+    var="TAG_$s"
+    export "$var=${!var:-${TAG:-1.1}}"
+done
+
+info "Desplegando el stack $STACK (REGISTRY=${REGISTRY:-rutalimpia}; autenticacion:$TAG_AUTENTICACION solicitudes:$TAG_SOLICITUDES flota:$TAG_FLOTA rutas:$TAG_RUTAS)..."
 docker stack deploy --with-registry-auth "${ARCHIVOS[@]}" "$STACK"
 
 info "Esperando réplicas listas (máximo ${TIMEOUT} s)..."

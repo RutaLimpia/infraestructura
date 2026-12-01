@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Funciones compartidas por los scripts de aws/. No se ejecuta directamente: se carga con "source".
 # Variables opcionales: PROJECT_NAME (por defecto rutalimpia).
+# Las variables las usan los scripts que lo cargan: shellcheck no lo ve desde aquí
+# shellcheck disable=SC2034
 
 PROJECT_NAME="${PROJECT_NAME:-rutalimpia}"
 STACK="${PROJECT_NAME}-infra"

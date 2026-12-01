@@ -21,6 +21,8 @@ done
 requiere_docker
 export REGISTRY="${REGISTRY:-rutalimpia}"
 export TAG="${TAG:-1.1}"
+# El compose usa una versión por servicio: aquí las 4 se construyen con la misma
+for s in AUTENTICACION SOLICITUDES FLOTA RUTAS; do export "TAG_$s=$TAG"; done
 
 if $PUSH && [ "$REGISTRY" = "rutalimpia" ]; then
     error "Para usar --push define REGISTRY con tu registro (por ejemplo, el de ECR)."
