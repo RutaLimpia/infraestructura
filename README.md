@@ -49,6 +49,7 @@ Documentación de arquitectura y despliegue del caso RutaLimpia, en AWS y con Do
   - [Access logs](#access-logs)
   - [Desplegar](#desplegar)
   - [Ejemplos](#ejemplos)
+- [Reconstrucción en otra cuenta](#reconstrucción-en-otra-cuenta)
 
 ## Contenido
 
@@ -764,7 +765,7 @@ Los managers deciden con el consenso **Raft** y necesitan mayoría (quórum = �
 
 Única entrada pública del sistema: una **HTTP API** (`rutalimpia-api`) definida en [`aws/api.yml`](aws/api.yml).
 
-URL actual del laboratorio: `https://e9o1jha2q0.execute-api.us-east-1.amazonaws.com` (cambia si se vuelve a crear el stack; la vigente está en `API_URL` de `aws/salidas.env`).
+URL actual del laboratorio: `https://tv8xff987b.execute-api.us-east-1.amazonaws.com` (cambia si se vuelve a crear el stack; la vigente está en `API_URL` de `aws/salidas.env`).
 
 ### Rutas
 
@@ -883,3 +884,35 @@ curl -i -X POST "$API_URL/v1/solicitudes"                                     # 
 curl -i "$API_URL/v1/rutas/conductor/1/hojas" -H "Authorization: Bearer $ANA" # 403: rol
 curl -i "$API_URL/v1/flota/camiones"                                          # 404: no publicada
 ```
+
+## Reconstrucción en otra cuenta
+
+Toda la infraestructura se crea con los scripts y las plantillas de este repositorio, así que si la cuenta del laboratorio se desactiva se reconstruye en otra sin pasos manuales. Se hizo así tras la desactivación de la cuenta anterior.
+
+**Antes de empezar**
+
+1. Con las credenciales de la cuenta nueva: `aws sts get-caller-identity` (debe ser otra cuenta) y región `us-east-1`. La cuenta debe tener la VPC por defecto con subredes en `us-east-1a` y `us-east-1b`, el instance profile `LabInstanceProfile`, el rol `LabRole` y el key pair `vockey`.
+2. **Apartar `aws/salidas.env`**: tiene las salidas de la cuenta anterior y los scripts lo leerían. `mv aws/salidas.env aws/salidas.env.cuenta-anterior`. Se conserva `aws/.secretos.env`: la contraseña de RDS y la clave JWT se reutilizan.
+3. Docker en ejecución (para construir las imágenes) y los repositorios `ms-*` junto a este, actualizados.
+4. Borrar las carpetas `.serverless/` locales, si existen: contienen datos de la cuenta anterior.
+
+**Pasos, en este orden** (los stacks de las Lambdas y del API importan las salidas del anterior). Tiempos medidos:
+
+| # | Paso | Tiempo |
+|---|---|---|
+| 1 | `bash aws/desplegar-infra.sh`: EC2, RDS, SQS y DLQ, ECR y ALB | 431 s |
+| 2 | `bash aws/guardar-secretos.sh` | 16 s |
+| 3 | `bash aws/swarm-iniciar.sh` | 80 s |
+| 4 | `bash aws/swarm-secretos.sh` | 23 s |
+| 5 | `TAG=1.1 bash aws/subir-imagenes.sh` | 224 s |
+| 6 | `TAG=1.1 bash aws/swarm-desplegar.sh` (y `swarm-rebalancear.sh` si las réplicas no quedan repartidas por zona; esta vez no hizo falta) | 114 s |
+| 7 | `ms-autenticacion`: `mvn package` y `npx serverless@3.38.0 deploy --stage dev`. Comprobar la concurrencia reservada: `aws lambda get-function-concurrency --function-name ms-autenticacion-dev-api` (debe ser 5) | 106 s + 395 s |
+| 8 | `ms-asignacion`: `mvn package` y `npx serverless@3.38.0 deploy --stage dev` | 41 s + 109 s |
+| 9 | `bash aws/desplegar-api.sh`: imprime la URL nueva del API y la guarda como `API_URL` en `aws/salidas.env` | 199 s |
+| 10 | Borrar `ms-autenticacion/.serverless` y `ms-asignacion/.serverless`: contienen la contraseña de la base y la clave JWT | — |
+
+**Total: 1.738 s (≈ 29 min)**, con `mvn package` ejecutando los tests. Los pasos 1 (RDS), 7 (VPC y Lambda) y 9 (VPC Link) son los más lentos.
+
+**Qué se pierde:** solo los datos de RDS (usuarios, solicitudes, camiones, hojas de ruta y paradas), que se vuelven a crear. Las imágenes se reconstruyen desde el código (paso 5) y la contraseña y la clave JWT se reutilizan. La URL del API cambia: la vigente queda en `API_URL`.
+
+**Datos de prueba:** registrar los usuarios por `POST /v1/auth/registro`, pasar al conductor a `CONDUCTOR` por SQL (no hay endpoint) y crear el camión con `POST /v1/flota/camiones` desde `rl-manager` (el servicio de flota no se publica en el API Gateway).
