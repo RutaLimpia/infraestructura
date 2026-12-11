@@ -1,0 +1,227 @@
+<mxfile host="app.diagrams.net">
+  <diagram name="RutaLimpia v3" id="rutalimpia-v3">
+    <mxGraphModel dx="2384" dy="1142" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1900" pageHeight="1240" math="0" shadow="0">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+        <mxCell id="titulo" parent="1" style="text;html=1;align=left;verticalAlign=middle;fontSize=22;fontStyle=1;" value="RutaLimpia · arquitectura en AWS (Learner Lab, us-east-1)" vertex="1">
+          <mxGeometry height="36" width="1400" x="20" y="10" as="geometry" />
+        </mxCell>
+        <mxCell id="vec" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fontSize=12;fillColor=#f5f5f5;strokeColor=#666666;" value="Vecino (app)" vertex="1">
+          <mxGeometry height="46" width="150" x="60" y="62" as="geometry" />
+        </mxCell>
+        <mxCell id="con" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fontSize=12;fillColor=#f5f5f5;strokeColor=#666666;" value="Conductor (app)" vertex="1">
+          <mxGeometry height="46" width="160" x="227" y="62" as="geometry" />
+        </mxCell>
+        <mxCell id="internet" parent="1" style="text;html=1;align=left;verticalAlign=middle;fontSize=12;fontStyle=2;" value="Internet · HTTPS" vertex="1">
+          <mxGeometry height="30" width="300" x="420" y="70" as="geometry" />
+        </mxCell>
+        <mxCell id="region" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=none;dashed=1;verticalAlign=top;align=left;spacingLeft=12;spacingTop=6;fontStyle=1;fontSize=13;strokeColor=#ED7100;align=right;spacingRight=14;" value="AWS · región us-east-1 (Learner Lab)" vertex="1">
+          <mxGeometry height="930" width="1860" x="20" y="130" as="geometry" />
+        </mxCell>
+        <mxCell id="vpc" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=none;dashed=1;verticalAlign=top;align=left;spacingLeft=12;spacingTop=6;fontStyle=1;fontSize=13;strokeColor=#248814;" value="VPC por defecto (sin NAT Gateway) · zonas us-east-1a y us-east-1b" vertex="1">
+          <mxGeometry height="650" width="1470" x="380" y="170" as="geometry" />
+        </mxCell>
+        <mxCell id="swarm" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=none;dashed=1;verticalAlign=top;align=left;spacingLeft=12;spacingTop=6;fontStyle=1;fontSize=13;strokeColor=#2496ED;fillColor=#f3f9ff;dashed=0;" value="&lt;span style=&quot;white-space: pre;&quot;&gt;&#x9;&lt;/span&gt;Docker Swarm · stack rutalimpia · red overlay backend · routing mesh · acceso por SSM, sin SSH" vertex="1">
+          <mxGeometry height="440" width="980" x="850" y="180" as="geometry" />
+        </mxCell>
+        <mxCell id="aza" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=none;dashed=1;verticalAlign=top;align=left;spacingLeft=12;spacingTop=6;fontStyle=1;fontSize=13;strokeColor=#7f7f7f;fontSize=12;fontStyle=2;" value="us-east-1a" vertex="1">
+          <mxGeometry height="190" width="560" x="880" y="400" as="geometry" />
+        </mxCell>
+        <mxCell id="azb" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=none;dashed=1;verticalAlign=top;align=left;spacingLeft=12;spacingTop=6;fontStyle=1;fontSize=13;strokeColor=#7f7f7f;fontSize=12;fontStyle=2;" value="us-east-1b" vertex="1">
+          <mxGeometry height="190" width="330" x="1470" y="400" as="geometry" />
+        </mxCell>
+        <mxCell id="gw" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fontSize=12;fillColor=#fff2cc;strokeColor=#d6b656;" value="Amazon API Gateway (HTTP API)&lt;br&gt;rutalimpia-api · única entrada pública&lt;br&gt;throttling y access logs" vertex="1">
+          <mxGeometry height="70" width="280" x="50" y="230" as="geometry" />
+        </mxCell>
+        <mxCell id="auth" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fontSize=12;fillColor=#ffe6cc;strokeColor=#d79b00;" value="Lambda authorizer&lt;br&gt;valida el JWT y el rol por ruta&lt;br&gt;(fuera de la VPC)" vertex="1">
+          <mxGeometry height="70" width="200" x="50" y="360" as="geometry" />
+        </mxCell>
+        <mxCell id="nota-sec" parent="1" style="text;html=1;align=left;verticalAlign=top;fontSize=11;fontStyle=2;whiteSpace=wrap;" value="Cabeceras X-Usuario-Id y X-Rol:&lt;br&gt;API Gateway las sobrescribe con&lt;br&gt;los datos del token validado" vertex="1">
+          <mxGeometry height="110" width="230" x="50" y="470" as="geometry" />
+        </mxCell>
+        <mxCell id="vpclink" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fontSize=12;fillColor=#fff2cc;strokeColor=#d6b656;" value="VPC Link" vertex="1">
+          <mxGeometry height="60" width="130" x="410" y="235" as="geometry" />
+        </mxCell>
+        <mxCell id="alb" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fontSize=12;fillColor=#fff2cc;strokeColor=#d6b656;" value="ALB interno · HTTP 80&lt;br&gt;/v1/solicitudes* → 8082&lt;br&gt;/v1/flota* → 8083&lt;br&gt;/v1/rutas* → 8084" vertex="1">
+          <mxGeometry height="100" width="210" x="595" y="215" as="geometry" />
+        </mxCell>
+        <mxCell id="lauth" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fontSize=12;fillColor=#dae8fc;strokeColor=#6c8ebf;" value="Lambda autenticación (api)&lt;br&gt;registro y login · /v1/auth/*&lt;br&gt;concurrencia reservada 5 · pool 1" vertex="1">
+          <mxGeometry height="80" width="230" x="410" y="540" as="geometry" />
+        </mxCell>
+        <mxCell id="lasig" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fontSize=12;fillColor=#dae8fc;strokeColor=#6c8ebf;" value="Lambda asignación&lt;br&gt;trigger SQS (lote de 1)&lt;br&gt;reserva camión y crea la hoja" vertex="1">
+          <mxGeometry height="70" width="230" x="410" y="680" as="geometry" />
+        </mxCell>
+        <mxCell id="s-sol" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fontSize=12;fillColor=#d5e8d4;strokeColor=#82b366;" value="solicitudes · :8082&lt;br&gt;2 réplicas" vertex="1">
+          <mxGeometry height="70" width="210" x="880" y="250" as="geometry" />
+        </mxCell>
+        <mxCell id="s-flo" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fontSize=12;fillColor=#d5e8d4;strokeColor=#82b366;" value="flota · :8083&lt;br&gt;2 réplicas" vertex="1">
+          <mxGeometry height="70" width="210" x="1110" y="250" as="geometry" />
+        </mxCell>
+        <mxCell id="zwYPiafHXnvDDfOs81Jr-1" edge="1" parent="1" source="s-rut" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;exitX=0.5;exitY=0;exitDx=0;exitDy=0;entryX=0.5;entryY=0;entryDx=0;entryDy=0;defaultLabelBackgroundColor=page;labelPadding=0 4;" target="s-flo">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="1445" y="220" />
+              <mxPoint x="1215" y="220" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="zwYPiafHXnvDDfOs81Jr-2" edge="1" parent="1" source="s-rut" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;exitX=0.5;exitY=0;exitDx=0;exitDy=0;entryX=0.5;entryY=0;entryDx=0;entryDy=0;defaultLabelBackgroundColor=page;labelPadding=0 4;" target="s-sol">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="1445" y="220" />
+              <mxPoint x="985" y="220" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="s-rut" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fontSize=12;fillColor=#d5e8d4;strokeColor=#82b366;" value="rutas · :8084&lt;br&gt;2 réplicas" vertex="1">
+          <mxGeometry height="70" width="210" x="1340" y="250" as="geometry" />
+        </mxCell>
+        <mxCell id="s-aut" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fontSize=12;fillColor=#eef5ec;strokeColor=#82b366;" value="autenticacion · :8081&lt;br&gt;1 réplica (sin ruta en el ALB)" vertex="1">
+          <mxGeometry height="70" width="210" x="1570" y="250" as="geometry" />
+        </mxCell>
+        <mxCell id="bus-txt" parent="1" style="text;html=1;align=left;verticalAlign=middle;fontSize=11;fontStyle=2;" value="ALB → :8082 solicitudes · :8083 flota · :8084 rutas (cualquier nodo responde)" vertex="1">
+          <mxGeometry height="22" width="600" x="880" y="352" as="geometry" />
+        </mxCell>
+        <mxCell id="n-man" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fontSize=12;fillColor=#ffffff;strokeColor=#2496ED;" value="rl-manager (manager)&lt;br&gt;EC2 t3.medium" vertex="1">
+          <mxGeometry height="70" width="250" x="900" y="440" as="geometry" />
+        </mxCell>
+        <mxCell id="n-w2" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fontSize=12;fillColor=#ffffff;strokeColor=#2496ED;" value="rl-worker-2&lt;br&gt;EC2 t3.medium" vertex="1">
+          <mxGeometry height="70" width="250" x="1170" y="440" as="geometry" />
+        </mxCell>
+        <mxCell id="n-w1" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fontSize=12;fillColor=#ffffff;strokeColor=#2496ED;" value="rl-worker-1&lt;br&gt;EC2 t3.medium" vertex="1">
+          <mxGeometry height="70" width="290" x="1490" y="440" as="geometry" />
+        </mxCell>
+        <mxCell id="swarm-txt" parent="1" style="text;html=1;align=left;verticalAlign=middle;fontSize=11;fontStyle=2;" value="Réplicas repartidas entre zonas (placement spread por zona) · secretos montados como Docker secrets desde SSM" vertex="1">
+          <mxGeometry height="22" width="920" x="880" y="592" as="geometry" />
+        </mxCell>
+        <mxCell id="rds" parent="1" style="shape=cylinder3;whiteSpace=wrap;html=1;boundedLbl=1;fontSize=12;fillColor=#dae8fc;strokeColor=#6c8ebf;" value="RDS MySQL 8.4 (db.t3.micro)&lt;br&gt;db_autenticacion · db_solicitudes&lt;br&gt;db_flota · db_rutas" vertex="1">
+          <mxGeometry height="100" width="330" x="880" y="690" as="geometry" />
+        </mxCell>
+        <mxCell id="dlq" parent="1" style="shape=process;whiteSpace=wrap;html=1;fontSize=12;fillColor=#e1d5e7;strokeColor=#9673a6;dashed=1;" value="SQS · DLQ&lt;br&gt;rutalimpia-asignacion-dlq" vertex="1">
+          <mxGeometry height="70" width="240" x="60" y="850" as="geometry" />
+        </mxCell>
+        <mxCell id="sqs" parent="1" style="shape=process;whiteSpace=wrap;html=1;fontSize=12;fillColor=#e1d5e7;strokeColor=#9673a6;" value="Amazon SQS · cola de asignación&lt;br&gt;rutalimpia-asignacion" vertex="1">
+          <mxGeometry height="70" width="260" x="340" y="850" as="geometry" />
+        </mxCell>
+        <mxCell id="ecr" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fontSize=12;fillColor=#f8cecc;strokeColor=#b85450;" value="Amazon ECR · 4 repositorios&lt;br&gt;rutalimpia/&amp;lt;servicio&amp;gt;:&amp;lt;SHA&amp;gt;&lt;br&gt;escaneo al subir" vertex="1">
+          <mxGeometry height="70" width="260" x="1290" y="850" as="geometry" />
+        </mxCell>
+        <mxCell id="ssm" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fontSize=12;fillColor=#f8cecc;strokeColor=#b85450;" value="SSM Parameter Store&lt;br&gt;secretos (SecureString) · /rutalimpia/tag/*&lt;br&gt;SSM Run Command" vertex="1">
+          <mxGeometry height="70" width="270" x="1580" y="850" as="geometry" />
+        </mxCell>
+        <mxCell id="gh" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fontSize=12;fillColor=#f5f5f5;strokeColor=#333333;fontStyle=1;" value="GitHub Actions · ci-cd.yml en los 6 repositorios&lt;br&gt;test → build → push a ECR → deploy (SHA del commit)&lt;br&gt;infraestructura: valida, aprovisiona y despliega" vertex="1">
+          <mxGeometry height="76" width="560" x="1290" y="1100" as="geometry" />
+        </mxCell>
+        <mxCell id="iac" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fontSize=12;fillColor=#ffffff;strokeColor=#666666;align=left;spacingLeft=10;" value="Infraestructura como código&lt;br&gt;CloudFormation: rutalimpia-infra y rutalimpia-api&lt;br&gt;Serverless Framework: ms-autenticacion-dev y ms-asignacion-dev" vertex="1">
+          <mxGeometry height="76" width="640" x="60" y="1100" as="geometry" />
+        </mxCell>
+        <mxCell id="leyenda" parent="1" style="text;html=1;align=left;verticalAlign=middle;fontSize=11;fontStyle=2;" value="Línea continua: llamada o publicación · punteada: ruta de fallo (DLQ) · el /v1/flota/* y las rutas internas no se publican en API Gateway (responden 404)" vertex="1">
+          <mxGeometry height="30" width="1860" x="20" y="1190" as="geometry" />
+        </mxCell>
+        <mxCell id="e-vec" edge="1" parent="1" source="vec" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=classic;strokeWidth=2;labelBackgroundColor=#ffffff;fontSize=11;exitX=0.5;exitY=1;entryX=0.32;entryY=0;" target="gw" value="solicitudes (JWT)">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e-con" edge="1" parent="1" source="con" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=classic;strokeWidth=2;labelBackgroundColor=#ffffff;fontSize=11;exitX=0.5;exitY=1;entryX=0.918;entryY=0;" target="gw" value="hojas y resultados (JWT)">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e-auth" edge="1" parent="1" source="gw" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=classic;strokeWidth=2;labelBackgroundColor=#ffffff;fontSize=11;exitX=0.25;exitY=1;entryX=0.35;entryY=0;" target="auth" value="valida token">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e-login" edge="1" parent="1" source="gw" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=classic;strokeWidth=2;labelBackgroundColor=#ffffff;fontSize=11;exitX=0.893;exitY=1;entryX=0;entryY=0.5;" target="lauth" value="/v1/auth/registro y login&lt;br&gt;(sin token)">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="300" y="580" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e-vpc" edge="1" parent="1" source="gw" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=classic;strokeWidth=2;labelBackgroundColor=#ffffff;fontSize=11;exitX=1;exitY=0.5;entryX=0;entryY=0.5;" target="vpclink" value="rutas protegidas">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e-alb" edge="1" parent="1" source="vpclink" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=classic;strokeWidth=2;labelBackgroundColor=#ffffff;fontSize=11;exitX=1;exitY=0.5;entryX=0;entryY=0.5;" target="alb" value="">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e-bus-s-sol" edge="1" parent="1" source="alb" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=classic;strokeWidth=2;labelBackgroundColor=#ffffff;fontSize=11;exitX=1;exitY=0.5;entryX=0.5;entryY=1;" target="s-sol" value="">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="825" y="265" />
+              <mxPoint x="825" y="345" />
+              <mxPoint x="985" y="345" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e-bus-s-flo" edge="1" parent="1" source="alb" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=classic;strokeWidth=2;labelBackgroundColor=#ffffff;fontSize=11;exitX=1;exitY=0.5;entryX=0.5;entryY=1;" target="s-flo" value="">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="825" y="265" />
+              <mxPoint x="825" y="345" />
+              <mxPoint x="1215" y="345" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e-bus-s-rut" edge="1" parent="1" source="alb" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=classic;strokeWidth=2;labelBackgroundColor=#ffffff;fontSize=11;exitX=1;exitY=0.5;entryX=0.5;entryY=1;" target="s-rut" value="">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="825" y="265" />
+              <mxPoint x="825" y="345" />
+              <mxPoint x="1445" y="345" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e-lauth-rds" edge="1" parent="1" source="lauth" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=classic;strokeWidth=2;labelBackgroundColor=#ffffff;fontSize=11;exitX=1;exitY=0.5;entryX=0;entryY=0.5;entryDx=0;entryDy=0;" target="rds" value="JDBC">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint as="offset" />
+            <Array as="points">
+              <mxPoint x="760" y="580" />
+              <mxPoint x="760" y="740" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e-swarm-rds" edge="1" parent="1" source="swarm" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=classic;strokeWidth=2;labelBackgroundColor=#ffffff;fontSize=11;exitX=0.199;exitY=1;entryX=0.5;entryY=0;" target="rds" value="JDBC · pool de 5 por réplica">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e-sol-sqs" edge="1" parent="1" source="swarm" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=classic;strokeWidth=2;labelBackgroundColor=#ffffff;fontSize=11;exitX=0.408;exitY=1;entryX=1;entryY=0.5;" target="sqs" value="solicitudes publica el pedido de asignación">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="1250" y="885" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e-sqs-lasig" edge="1" parent="1" source="sqs" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=classic;strokeWidth=2;labelBackgroundColor=#ffffff;fontSize=11;exitX=0.5;exitY=0;entryX=0.26;entryY=1;" target="lasig" value="dispara la Lambda&lt;br&gt;(lote de 1)">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e-sqs-dlq" edge="1" parent="1" source="sqs" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=classic;strokeWidth=2;labelBackgroundColor=#ffffff;fontSize=11;exitX=0;exitY=0.5;entryX=1;entryY=0.5;dashed=1;" target="dlq" value="tras 60&lt;br&gt;intentos">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e-lasig-alb" edge="1" parent="1" source="lasig" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=classic;strokeWidth=2;labelBackgroundColor=#ffffff;fontSize=11;exitX=1;exitY=0.5;entryX=0.88;entryY=1;" target="alb" value="reservar camión · crear hoja&lt;br&gt;actualizar estado (vía ALB)">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="780" y="715" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e-ecr-swarm" edge="1" parent="1" source="ecr" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=classic;strokeWidth=2;labelBackgroundColor=#ffffff;fontSize=11;exitX=0.5;exitY=0;entryX=0.582;entryY=1;" target="swarm" value="pull de imágenes&lt;br&gt;(rol de la instancia)">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e-ssm-swarm" edge="1" parent="1" source="ssm" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=classic;strokeWidth=2;labelBackgroundColor=#ffffff;fontSize=11;exitX=0.5;exitY=0;entryX=0.884;entryY=1;" target="swarm" value="Docker secrets · órdenes&lt;br&gt;de despliegue (Run Command)">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e-gh-ecr" edge="1" parent="1" source="gh" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=classic;strokeWidth=2;labelBackgroundColor=#ffffff;fontSize=11;exitX=0.232;exitY=0;entryX=0.5;entryY=1;" target="ecr" value="docker push :SHA">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e-gh-ssm" edge="1" parent="1" source="gh" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=classic;strokeWidth=2;labelBackgroundColor=#ffffff;fontSize=11;exitX=0.759;exitY=0;entryX=0.5;entryY=1;" target="ssm" value="deploy del servicio&lt;br&gt;y versión en /rutalimpia/tag">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e-gh-iac" edge="1" parent="1" source="gh" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=classic;strokeWidth=2;labelBackgroundColor=#ffffff;fontSize=11;exitX=0;exitY=0.5;entryX=1;entryY=0.5;" target="iac" value="aplica las plantillas&lt;br&gt;y los serverless deploy">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="zwYPiafHXnvDDfOs81Jr-3" parent="1" style="text;html=1;whiteSpace=wrap;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;rounded=0;fontSize=14;" value="notifica resultado del retiro" vertex="1">
+          <mxGeometry height="30" width="180" x="1010" y="220" as="geometry" />
+        </mxCell>
+        <mxCell id="zwYPiafHXnvDDfOs81Jr-4" parent="1" style="text;html=1;whiteSpace=wrap;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;rounded=0;fontSize=14;" value="libera capacidad del camión" vertex="1">
+          <mxGeometry height="30" width="180" x="1240" y="220" as="geometry" />
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>
