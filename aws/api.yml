@@ -143,6 +143,15 @@ Resources:
       AuthorizerId: !Ref Authorizer
       Target: !Sub integrations/${IntegracionBackend}
 
+  RutaCancelarSolicitud:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref Api
+      RouteKey: DELETE /v1/solicitudes/{id}
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref Authorizer
+      Target: !Sub integrations/${IntegracionBackend}
+
   RutaHojasConductor:
     Type: AWS::ApiGatewayV2::Route
     Properties:

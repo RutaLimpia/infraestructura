@@ -809,6 +809,7 @@ URL actual del laboratorio: `https://tv8xff987b.execute-api.us-east-1.amazonaws.
 | `POST /v1/solicitudes` | `VECINO` | solicitudes |
 | `GET /v1/solicitudes` | `VECINO` | solicitudes |
 | `GET /v1/solicitudes/{id}` | `VECINO` | solicitudes |
+| `DELETE /v1/solicitudes/{id}` | `VECINO` | solicitudes |
 | `GET /v1/rutas/conductor/{conductorId}/hojas` | `CONDUCTOR` | rutas |
 | `GET /v1/rutas/hojas/{hojaRutaId}/paradas` | `CONDUCTOR` | rutas |
 | `PUT /v1/rutas/paradas/{id}/resultado` | `CONDUCTOR` | rutas |
